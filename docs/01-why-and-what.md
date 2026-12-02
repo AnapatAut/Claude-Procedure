@@ -17,9 +17,9 @@ A heavy procedure stopped these failures on a large backend migration. `PROCEDUR
 
 | Piece | Kind | Effect |
 |---|---|---|
-| 4 rule files, about 40 lines | always-on instructions | precedence, step-gated mode and stop list, git and DB safety, baseline / verify / mistakes / decisions |
+| 4 rule files, about 50 lines | always-on instructions | precedence, step-gated mode and stop list, git and DB safety, baseline / verify / mistakes / decisions |
 | Guard hook | enforcement | asks before any `git push`; blocks a local push whose new commits carry a secret; asks before DB writes and migrations |
-| 7 skills | slash commands | `/devproc:start`, `baseline`, `verify`, `decision`, `mistake`, `present`, `close` |
+| 8 skills | slash commands | `/devproc:start`, `baseline`, `verify`, `decision`, `mistake`, `present`, `close`, `feedback` |
 | Reviewer agent | subagent | a fresh-context check of a step against the rules and the evidence, read-only by instruction |
 | `MISTAKES.md`, task folders | files | the mistake ledger, plus per-task `TASK.md`, `DECISIONS.md` and `run/` evidence |
 

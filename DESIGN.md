@@ -1,4 +1,4 @@
-# devproc: the general procedure as Claude Code config (design, 2026-10-27, version 0.2.3)
+# devproc: the general procedure as Claude Code config (design, 2026-12-02, version 0.2.4)
 
 Usage: `README.md`. The procedure it packages: `docs/PROCEDURE.md`.
 
@@ -39,6 +39,7 @@ Research: live docs at code.claude.com/docs/en/ (memory, skills, sub-agents, hoo
 | P11 re-verify | skill `/devproc:verify` (commands from `.claude/devproc/config.json`, raw output to `run/`) | on demand |
 | P9 fresh review | agent `devproc-reviewer` (Read, Grep, Glob, Bash; read-only by instruction, Bash could write) | fresh context is the point |
 | P9 can-it-fail | `tests/selftest.py` must pass on the guard and fail on `tests/mutant_noop.py`; the installer runs both | — |
+| Feedback about devproc (opt-in, since 0.2.4) | config `feedback.enabled` (default false) + rule `30-work.md` + skill `/devproc:feedback` (prints the log; never sends it) | the owner decides what reaches the maintainers |
 | P16 tracker close | skill `/devproc:close` (draft only; posts on the owner's go) | on demand |
 | P5, P20 kit | skill `/devproc:start` (profile, mode, task folder `TASK.md` / `DECISIONS.md` / `run/`) | on demand |
 | P6, P7, P10, P19 | not packaged; text only in `docs/PROCEDURE.md` | task-specific tooling |
@@ -54,7 +55,7 @@ Plugins cannot carry rules, so devproc has two parts, both scoped to one target 
    - The manifest records the snapshot's tree hash (`pluginHash`). A version's code never changes: an upgrade whose source differs from what the directory has, under the same version, is refused.
    - Why not the alternatives: one shared marketplace (0.2.0) runs the source clone live in every directory, and installing from a second clone repoints all of them. One marketplace per version still shares a version across directories. A plugin folder in `<target>/.claude/skills/` does not load in sessions started in a subdirectory and needs the trust dialog.
 2. **Seeded files**, copied once and owned by the project afterwards:
-   - `<target>/.claude/rules/devproc/` (4 rule files, about 40 lines);
+   - `<target>/.claude/rules/devproc/` (4 rule files, about 50 lines);
    - `<target>/.claude/devproc/config.json` and `MISTAKES.md`.
 3. **Manifest** at `<target>/.claude/devproc/manifest.json`. It records:
    - `layout` 2, `version`, `pluginHash`, the `marketplace.json` written into the snapshot, the marketplace name and plugin id, the snapshot path, and the target path at install (to detect a moved or copied project);
@@ -136,7 +137,9 @@ Nothing is written to `~/.claude/settings.json` or `~/.claude/rules/`. Outside t
 - A project that already has its own procedure keeps it: rule `00-precedence.md` says the project's own procedure wins over this base.
 - Inside git, only the top level of the main checkout can be a target; a linked worktree points to its main checkout.
 
-## 6. Test evidence (2026-10-27, versions 0.2.2 and 0.2.3)
+## 6. Test evidence (2026-12-02, versions 0.2.2 to 0.2.4)
+
+0.2.4 changes rule and skill text, the reviewer's checklist and the `config.json` template, and adds the `/devproc:feedback` skill; the installer code is unchanged. On 0.2.4 (Claude Code 2.1.334), the guard self-test (91/91), the e2e (440/440) and the kill sweep (190/190) were rerun and pass.
 
 0.2.3 changes only the browser bullet of `30-work.md`: an MCP browser's process is ended too, not only its pages. On 0.2.3, the guard self-test (91/91), the e2e (440/440) and the kill sweep (190/190) were rerun and pass. The installer mutants and the reviews below ran on 0.2.2; 0.2.3 keeps its installer code unchanged.
 

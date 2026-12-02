@@ -59,9 +59,9 @@ Requirements: `python3` 3.8 or later, `git`, and the Claude Code CLI. Tested on 
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-10-27, version 0.2.3)
+## Test evidence (2026-12-02, version 0.2.4)
 
-0.2.3 changes only a rule's text; the installer mutants and reviews ran on 0.2.2, whose installer code 0.2.3 keeps.
+0.2.3 and 0.2.4 change only rule, skill and template text (0.2.4 also adds the `/devproc:feedback` skill); the installer mutants and reviews ran on 0.2.2, whose installer code both keep. On 0.2.4 the self-test, e2e and kill sweep were rerun with the counts below.
 
 | Test | Result |
 |---|---|

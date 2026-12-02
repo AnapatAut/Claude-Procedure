@@ -5,5 +5,6 @@
 - Re-read the rules for the current step from the files, never from memory.
 - Every number, SHA, date and `file:line` you post comes from a command run just before posting. Count by parsing, never by `grep -c` over free text.
 - Raw output of every check goes to the task's `run/` directory. Chat and tracker posts carry the command, exit code, one summary line and the path.
-- A check that cannot fail proves nothing: before trusting a new test or script, break what it guards, see it go red, restore it.
+- A check that cannot fail proves nothing: before trusting a new test or script, break what it guards, see it go red, restore it. A planted defect that turns nothing red is a finding, not a pass.
+- Expected values and cleanup in a test come from the fixture's own facts (what it created, counted or recorded), never from the code under test.
 - Evidence order: end-to-end run > a test proven by a planted defect > suite green.

@@ -11,12 +11,12 @@ Requirements: `python3` 3.8 or later, `git`, and the Claude Code CLI. Tested on 
 
 | Piece | Where | What it does |
 |---|---|---|
-| Rules (4 files, about 40 lines) | `<dir>/.claude/rules/devproc/` | always-on procedure: precedence, modes and stop list, git and DB safety, baseline / verify / mistakes / decisions. Project-owned: edit freely. |
+| Rules (4 files, about 50 lines) | `<dir>/.claude/rules/devproc/` | always-on procedure: precedence, modes and stop list, git and DB safety, baseline / verify / mistakes / decisions. Project-owned: edit freely. |
 | Config | `<dir>/.claude/devproc/config.json` | typecheck / test / lint / build commands, extra leak patterns, ignored paths |
 | Mistakes ledger | `<dir>/.claude/devproc/MISTAKES.md` | rules, ledger, recurrence ladder |
 | Plugin `devproc@devproc-<id>` (local scope) | read-only snapshot `<dir>/.claude/devproc/dist/<version>/`, enabled in `<dir>/.claude/settings.local.json` | hook + skills + reviewer agent, for this directory only. Sessions load this snapshot, never the clone |
 | Hook (PreToolUse) | plugin | see below |
-| Skills | plugin | `/devproc:start`, `baseline`, `verify`, `decision`, `mistake`, `present`, `close` |
+| Skills | plugin | `/devproc:start`, `baseline`, `verify`, `decision`, `mistake`, `present`, `close`, `feedback` |
 | Agent | plugin | `devproc-reviewer`: fresh-context review, read-only by instruction (it has Bash) |
 
 What the hook does:
@@ -62,13 +62,15 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
   {
     "commands": { "typecheck": "npx tsc --noEmit", "test": "npm test", "lint": "npm run lint", "build": "npm run build" },
     "leakPatterns": { "internal-host": "\\bbuild-[0-9]+\\.corp\\b" },
-    "leakIgnorePaths": ["fixtures/*"]
+    "leakIgnorePaths": ["fixtures/*"],
+    "feedback": { "enabled": false, "file": ".claude/devproc/FEEDBACK.md" }
   }
   ```
 
   - `commands`: what `/devproc:verify` runs. An empty string means not set yet: verify asks once what to run and saves it.
   - `leakPatterns`: an object of `name: Python regex`. Double each backslash in JSON. A name equal to a built-in one replaces it: `private-key`, `aws-access-key-id`, `aws-secret-key`, `github-token`, `slack-token`, `anthropic-key`, `openai-key`, `jwt`, `assigned-secret`, `url-credentials`, `home-path`. To turn a built-in off, set it to `"(?!)"`. An invalid regex, or a list instead of an object, makes scans report "could NOT run".
   - `leakIgnorePaths`: a list of `fnmatch` globs on repo-relative paths; `*` also matches `/`. Anything other than a list of strings makes scans report "could NOT run".
+  - `feedback`: off by default. When `enabled` is true, Claude keeps a log about devproc itself in `file` (gaps, friction, what worked), adding an entry when the issue shows up. `/devproc:feedback` prints it as one block to paste to the maintainers. devproc never sends it.
 - **Sharing the rules with a team:** see `docs/02-how-it-works.md`, "Files in a project". Never commit `.claude/devproc/` as a whole.
 - **Changing the base (a fork):**
   - seed files are in `plugin/templates/`; an upgrade applies them only to directory copies still as seeded;

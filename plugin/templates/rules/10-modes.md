@@ -11,5 +11,7 @@
   5. a check still red after the retry budget;
   6. a product question nobody has ruled on;
   7. an environment failure (out of memory or disk, service down).
+- Independent review (agent `devproc-reviewer`) on Standard and Heavy profiles: run it on the exact diff before recommending a commit or push, and again after every fix round, on the new diff. Its blockers and should-fixes are fixed or ruled on before the recommendation. On Light it is optional.
+- Scope: a topic outside the current task is recorded (out of scope, with an owner) but its file changes wait for their own task. Apply only the changes the owner ruled on; nothing else rides along in an approved batch.
 - Non-critical choices: take the recommended option and record it in the close.
 - Every step ends with the presentation (skill `/devproc:present`): diff hunks, check results with exit codes, mistakes made, SAFE / CORRECT / SECURE one line each, manual test steps with full URLs, decisions needed (each with a recommended option), out-of-scope finds with an owner or "none". Then the turn ends.

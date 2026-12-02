@@ -23,5 +23,8 @@ Check:
 - No test deleted or weakened without a written reason; deleted symbols accounted for.
 - Rules in MISTAKES.md that this step could break, and whether it did.
 - Leak scan results present.
+- Tests take expected values and cleanup from their fixtures, not from the code under test. Which line of the fix has no planted defect that turns a check red?
+- Isolation, if the code writes files: proven over the whole home folder and `/tmp`, not one folder.
+- Processes signalled or killed only when proven the step's own (launched tree, process group, env token), never matched by text.
 
 Output: a numbered list of findings, each with file:line or evidence path, severity (blocker, should-fix, note), and what would resolve it. If nothing is wrong, say "no findings" and list what you checked. Do not praise.

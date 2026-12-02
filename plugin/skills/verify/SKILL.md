@@ -14,4 +14,4 @@ Re-verify checklist. Config: `.claude/devproc/config.json` (`commands.typecheck`
 7. Deletions: for every symbol removed in `git diff HEAD`, state where its callers went.
 8. If you added a test or check in this step, prove it can fail: break the guarded code, run it, see red, restore, and record `sha256sum` of the restored file.
 
-Report as a table: check, command, exit code, one-line summary, log path. Any non-zero exit is red; do not present the step as done.
+Report as a table: check, command, exit code, one-line summary, log path. Any non-zero exit is red; do not present the step as done. If you put these checks in a script, the script exits non-zero when any recorded exit code is non-zero; it never ends with a command that always succeeds (`cat checks.tsv`).

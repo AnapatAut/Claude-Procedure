@@ -27,11 +27,12 @@
    - Drafts the tracker comment, with every number taken from a command.
    - It is posted only on your go. Done is never set by Claude.
 
-Two more skills cover the rest of the procedure:
+Three more skills cover the rest of the procedure:
 - `/devproc:decision` records your rulings, quoted and dated.
 - `/devproc:mistake` logs mistakes and applies the recurrence ladder:
   - first repeat of a rule: automate it or add a checklist line;
   - second repeat: the step cannot close until the owner acknowledges it in writing.
+- `/devproc:feedback` prints the feedback log about devproc itself, when you turned it on in `config.json`. Claude adds an entry when an issue shows up; the log never leaves the machine unless you share it.
 
 ## Files in a project
 

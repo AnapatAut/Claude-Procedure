@@ -13,7 +13,7 @@ Present the step in exactly these sections, then end the turn.
    - CORRECT: which check or baseline compare proves the behaviour.
    - SECURE: auth, roles, tenant isolation, secrets, input handling touched or not.
 5. **Test it yourself**: numbered manual steps with full URLs or exact commands.
-6. **Decisions needed**: questions for the owner, each with a recommended option, or "none".
+6. **Decisions needed**: questions for the owner, each with a recommended option, or "none". For each recommendation say which of verify, planted defects and independent review ran on this exact state, and which did not.
 7. **Out of scope**: things noticed but not done, each with a proposed owner or ticket, or "none".
 
 Every number, SHA and `file:line` must come from a command run in this step. Do not commit, push or set anything to Done. Wait for the user.

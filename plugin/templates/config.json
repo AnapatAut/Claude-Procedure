@@ -6,5 +6,9 @@
     "build": ""
   },
   "leakPatterns": {},
-  "leakIgnorePaths": []
+  "leakIgnorePaths": [],
+  "feedback": {
+    "enabled": false,
+    "file": ".claude/devproc/FEEDBACK.md"
+  }
 }
