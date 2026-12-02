@@ -81,6 +81,8 @@ Pick the profile at the start and write it in the task file. Move up a profile a
 
 **Rule:** cut the work into units small enough to prove one at a time. Each unit runs inventory → change → verify → close, and each step has an exit.
 
+- One task is current at a time. Before a new one starts, the current one is closed (its close record written) or parked with a written reason, so no task ends without a verdict.
+
 **Light form:** one unit with two steps: inventory (what it touches) and change + verify.
 
 **Standard form:** units by component or table group, with a dependency order.
@@ -137,8 +139,9 @@ Pick the profile at the start and write it in the task file. Move up a profile a
 - Temporary code carries a marker and a registry row in the same commit; the task ends when the registry is empty.
 - Leak grep before every push: local hostnames, ports, keys, personal paths.
 - Account for every deleted symbol before the commit.
+- P8b privacy: nothing that leaves the machine names a real session, machine, person or private project. That covers commits, messages, branch and tag names, release notes, PR, issue and tracker text. Use made-up values. Keep the list of private names outside every repo, and check text before it is posted, also text no hook sees.
 
-**Light form:** the leak grep, "no test deleted", and the deletion check, done by hand with commands.
+**Light form:** the leak grep, the privacy check of shared text, "no test deleted", and the deletion check, done by hand with commands.
 
 **Scale up when:** the suite has known failures, or the branch carries temporary code: add the ratchet and the marker registry.
 

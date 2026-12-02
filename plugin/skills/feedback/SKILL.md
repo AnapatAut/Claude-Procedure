@@ -10,7 +10,7 @@ Print the devproc feedback log.
 2. File: `feedback.file` (default `.claude/devproc/FEEDBACK.md`). Missing or empty: say "no entries yet" and stop.
 3. Merge entries that describe the same issue: keep the lowest `F-nn`, list the other ids and all evidence ids.
 4. Sort by tag: `gap`, then `friction`, then `works`; inside a tag, by id.
-5. Check the text for local paths, host names, user names, emails and secrets. Show any hit and ask before printing it.
+5. Write the block to a temporary file and run `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/guard.py" --scan-text <that file>`; also read it for local paths, host names, user names, emails and secrets the scan cannot know. Show any hit and ask before printing it. Exit 2 means the scan did not run: say so.
 6. Print one fenced block, headed `devproc <version> feedback - <date>`, version from `${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json`.
 
 Never send, upload or post the log. The owner decides whether to share it.

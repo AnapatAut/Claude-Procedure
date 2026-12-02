@@ -180,6 +180,16 @@ HOME="$T/fakehome" check "refuses \$HOME" refused "$T/fakehome" "refusing $(real
 check "refuses /" refused / "refusing /: devproc is per project"
 check "refuses source dir" refused "$SRC" "refusing to install into the devproc source itself"
 check "refuses missing dir" refused "$T/nope" "target is not a directory"
+PG="$T/pguard"; mkdir -p "$PG"; git -C "$PG" init -q
+cp "$SRC/plugin/scripts/guard.py" "$T/guard.real"; chmod u+w "$SRC/plugin/scripts/guard.py"
+cp "$SRC/tests/mutant_noop.py" "$SRC/plugin/scripts/guard.py"
+check "a guard that decides nothing: install refused (smoke test failed)" refused "$PG" "guard smoke test failed"
+check "a guard that decides nothing: nothing written" test ! -e "$PG/.claude"
+cp "$T/guard.real" "$SRC/plugin/scripts/guard.py"
+cp "$SRC/tests/mutant_noop.py" "$T/noop.real"; cp "$T/guard.real" "$SRC/tests/mutant_noop.py"
+check "a smoke test that cannot fail: install refused" refused "$PG" "smoke test did not fail on the mutant guard"
+check "a smoke test that cannot fail: nothing written" test ! -e "$PG/.claude"
+cp "$T/noop.real" "$SRC/tests/mutant_noop.py"
 ln -s "$SRC" "$T/srclink"
 set +e; "$T/srclink/install.sh" --apply "$T/srclink" > "$T/refuse.log" 2>&1; rc=$?; set -e
 check "refuses the source dir when run through a symlink to it" test "$rc" = 1 -a -n "$(grep 'devproc source itself' "$T/refuse.log")"
@@ -239,6 +249,33 @@ check "after upgrade: loads the 9.9.9 snapshot" test "$ip2" = "$P6/.claude/devpr
 check "after upgrade: loaded copy has the change" grep -q e2e-marker "$ip2/scripts/guard.py"
 check "after upgrade: manifest version 9.9.9" grep -q '"version": "9.9.9"' "$P6/.claude/devproc/manifest.json"
 check "after upgrade: previous snapshot kept for running sessions" test -d "$ip"
+echo "== upgrade warns when the current task is still open (it needs a session restart)"
+mkdir -p "$P6/.claude/devproc/tasks/2026-01-01-t"
+printf '# Task: t\n- Ticket: none\n' > "$P6/.claude/devproc/tasks/2026-01-01-t/TASK.md"
+echo 2026-01-01-t > "$P6/.claude/devproc/CURRENT"
+inst --upgrade "$P6" > "$T/ot.log" 2>&1 || true
+check "open task, upgrade to the same version (nothing to load): no note" lacks "$T/ot.log" "still open"
+setver 9.9.9-ot
+inst --upgrade "$P6" > "$T/ot.log" 2>&1 || true
+check "open task, no Status line (made before 0.2.5): upgrade notes it" grep -q "note: task 2026-01-01-t is still open" "$T/ot.log"
+printf '# Task: t\n- Status: parked 2026-01-02: urgent fix first\n' > "$P6/.claude/devproc/tasks/2026-01-01-t/TASK.md"
+inst --upgrade "$P6" > "$T/ot.log" 2>&1 || true
+check "parked task: no note" lacks "$T/ot.log" "still open"
+printf '# Task: t\n- Status: closed 2026-01-03T10:00:00+00:00 at abc1234\n' > "$P6/.claude/devproc/tasks/2026-01-01-t/TASK.md"
+inst --upgrade "$P6" > "$T/ot.log" 2>&1 || true
+check "closed task: no note" lacks "$T/ot.log" "still open"
+printf '# Task: t\n- Status: **closed** 2026-01-03 at abc1234\n' > "$P6/.claude/devproc/tasks/2026-01-01-t/TASK.md"
+inst --upgrade "$P6" > "$T/ot.log" 2>&1 || true
+check "closed task in bold: no note" lacks "$T/ot.log" "still open"
+printf '# Task: t\n- Status: open\n' > "$P6/.claude/devproc/tasks/2026-01-01-t/TASK.md"
+inst --upgrade "$P6" > "$T/ot.log" 2>&1 || true
+check "Status: open: upgrade notes it" grep -q "note: task 2026-01-01-t is still open" "$T/ot.log"
+echo ../.. > "$P6/.claude/devproc/CURRENT"; echo x > "$P6/.claude/TASK.md"  # what tasks/../../TASK.md names
+inst --upgrade "$P6" > "$T/ot.log" 2>&1 || true
+check "CURRENT naming a path outside tasks/: ignored" lacks "$T/ot.log" "still open"
+rm -f "$P6/.claude/TASK.md"
+setver 9.9.9
+rm -rf "$P6/.claude/devproc/CURRENT" "$P6/.claude/devproc/tasks/2026-01-01-t"; rmdir "$P6/.claude/devproc/tasks" 2>/dev/null || true
 echo "== upgrade stops at a failed step after a rule was updated; a rerun finishes it"
 echo "- new template line" >> "$SRC/plugin/templates/rules/20-safety.md"
 setver 9.9.10

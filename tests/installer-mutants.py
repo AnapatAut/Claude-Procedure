@@ -5,14 +5,22 @@ for a mutant whose expected check starts with "sweep: ") catches each safeguard.
 Each mutant removes one safeguard from lib/devproc_install.py in a throwaway copy of this
 source; the test run on that copy must fail. A mutant whose run passes ("SURVIVED")
 means no check covers that safeguard. The unmutated copy must pass first.
-    tests/installer-mutants.py [-j N] [M01 M14 ...]
-exit 0 = the unmutated run passed and every mutant was caught.
+    tests/installer-mutants.py [-j N] [--changed[=REF]] [--rerun-base] [M01 M14 ...]
+--changed: only the mutants whose text lies on lines of lib/devproc_install.py changed since REF
+(default: the latest v* tag), uncommitted changes included. Run them all before a major release.
+The unmutated run is skipped when an earlier one passed on identical inputs (the copied tree,
+the 0.2.0 source, the versions of Claude Code, git and Python, PATH and TMPDIR; recorded in
+$XDG_CACHE_HOME/devproc-tests/base-pass.json); --rerun-base runs it anyway.
+exit 0 = the unmutated run passed (now or before) and every mutant was caught.
 The migration checks need the devproc 0.2.0 source: set OLD_SRC, or run from a git clone
 with the v0.2.0 tag. Runs take minutes each (they start real Claude Code sessions).
 """
 import ast
 import concurrent.futures
+import hashlib
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -341,6 +349,24 @@ MUTANTS = {
     'M113-remove-own-kept': ('        if (lines[i].endswith(MARK) or lines[i] == kept_mark(target)) and',
         '        if (lines[i].endswith(MARK)) and',
         'uninstall killed after marking, files removed, rerun: exclude file as before'),
+    'M114-open-task-status': ('    return None if m and m.group(1).lower() in ("closed", "parked") else cur',
+        '    return cur',
+        'parked task: no note'),
+    'M115-open-task-note': ('    if task:\n        plan.note("task %s is still open',
+        '    if False:\n        plan.note("task %s is still open',
+        'open task, no Status line (made before 0.2.5): upgrade notes it'),
+    'M116-open-task-noop': ('    task = open_task(target) if (layout < LAYOUT or base["version"] != VERSION or m.get("pending")) else None',
+        '    task = open_task(target)',
+        'open task, upgrade to the same version (nothing to load): no note'),
+    'M117-current-path': ('        if not cur or os.sep in cur or cur in (".", ".."):',
+        '        if not cur:',
+        'CURRENT naming a path outside tasks/: ignored'),
+    'M118-smoke-preflight': ('    if r.returncode != 0:\n        raise Fail("guard smoke test failed',
+        '    if False:\n        raise Fail("guard smoke test failed',
+        'a guard that decides nothing: install refused (smoke test failed)'),
+    'M119-smoke-can-fail': ('    if r.returncode != 1:\n        raise Fail("smoke test did not fail',
+        '    if False:\n        raise Fail("smoke test did not fail',
+        'a smoke test that cannot fail: install refused'),
 }
 
 
@@ -369,11 +395,137 @@ def first_bad(log):
     return ""
 
 
+LIB = os.path.join("lib", "devproc_install.py")
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+                     "devproc-tests", "base-pass.json")
+
+
+def latest_tag():
+    r = subprocess.run(["git", "-C", SRC, "describe", "--tags", "--abbrev=0", "--match", "v*"],
+                       capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def changed_lines(ref):
+    """Lines of lib/devproc_install.py (as it is now) added or changed since ref; a deletion
+    marks the lines on both sides of it. None if git cannot tell."""
+    r = subprocess.run(["git", "-C", SRC, "-c", "diff.noprefix=false", "diff", "-U0", "--no-color",
+                        "--no-ext-diff", ref, "--", LIB], capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    lines = set()
+    for m in re.finditer(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", r.stdout, re.M):
+        start, n = int(m.group(1)), int(m.group(2) or 1)
+        lines.update(range(start, start + n) if n else (start, start + 1))
+    return lines
+
+
+def touches(name, text, lines):
+    a = MUTANTS[name][0]
+    if text.count(a) != 1:
+        return True  # kept, so the copy step below reports it
+    first = text.count("\n", 0, text.index(a)) + 1
+    return any(i in lines for i in range(first, first + a.count("\n") + 1))
+
+
+def tree_digest(*tops):
+    h = hashlib.sha256()
+    for top in tops:
+        h.update(b"\0top\0")
+        for dp, dn, fn in os.walk(top):
+            dn.sort()
+            for d in dn:  # os.walk does not enter a linked directory: hash where it points
+                p = os.path.join(dp, d)
+                if os.path.islink(p):
+                    h.update(os.path.relpath(p, top).encode() + b"\0D" + os.readlink(p).encode() + b"\0")
+            for f in sorted(fn):
+                p = os.path.join(dp, f)
+                h.update(os.path.relpath(p, top).encode() + b"\0")
+                if os.path.islink(p):
+                    h.update(b"L" + os.readlink(p).encode())
+                else:
+                    h.update(b"F%o\0" % (os.stat(p).st_mode & 0o7777))
+                    with open(p, "rb") as f_:
+                        h.update(f_.read())
+                h.update(b"\0")
+    return h.hexdigest()
+
+
+def base_key(base, old):
+    def out(*cmd):
+        try:
+            return subprocess.run(list(cmd), capture_output=True, text=True, timeout=30).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return "unavailable"
+    parts = [out("claude", "--version"), out("git", "--version"),
+             out("python3", "-I", "-c", "import sys; print(sys.executable, sys.version)"), sys.version,
+             os.environ.get("PATH", ""), os.environ.get("TMPDIR", "")]
+    h = hashlib.sha256("\0".join(parts).encode())
+    h.update(tree_digest(base, *([old] if old else [])).encode())
+    return h.hexdigest()
+
+
+def load_cache():
+    try:
+        with open(CACHE) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cache(key, scripts):
+    d = load_cache()
+    d.pop(key, None)
+    d[key] = sorted(scripts)
+    d = dict(list(d.items())[-20:])
+    os.makedirs(os.path.dirname(CACHE), mode=0o700, exist_ok=True)
+    tmp = CACHE + ".%d" % os.getpid()
+    with open(tmp, "w") as f:
+        json.dump(d, f)
+    os.replace(tmp, CACHE)
+
+
+USAGE = "usage: tests/installer-mutants.py [-j N] [--changed[=REF]] [--rerun-base] [M01 M14 ...]"
+
+
 def main(argv):
-    jobs = 4
-    if argv[:1] == ["-j"]:
-        jobs, argv = int(argv[1]), argv[2:]
-    names = [n for n in MUTANTS if not argv or n.split("-")[0] in argv or n in argv]
+    jobs, ref, rerun, picked = 4, None, False, []
+    it = iter(argv)
+    for a in it:
+        if a == "-j":
+            j = next(it, "")
+            jobs = int(j) if j.isdigit() else 0
+        elif a == "--changed":
+            ref = ""
+        elif a.startswith("--changed="):
+            ref = a.split("=", 1)[1]
+        elif a == "--rerun-base":
+            rerun = True
+        elif a.startswith("-"):
+            print(USAGE)
+            return 2
+        else:
+            picked.append(a)
+    if jobs < 1:
+        print(USAGE)
+        return 2
+    unknown = [p for p in picked if not any(p == n or p == n.split("-")[0] for n in MUTANTS)]
+    if unknown:
+        print("no such mutant: %s (--changed takes its ref as --changed=REF)\n%s" % (" ".join(unknown), USAGE))
+        return 2
+    names = [n for n in MUTANTS if not picked or n.split("-")[0] in picked or n in picked]
+    if ref is not None:
+        ref = ref or latest_tag()
+        lines = changed_lines(ref) if ref else None
+        if lines is None:
+            print("--changed: git cannot diff %s against %s (name a ref: --changed=REF)" % (LIB, ref or "a v* tag"))
+            return 2
+        text = open(os.path.join(SRC, LIB)).read()
+        names = [n for n in names if touches(n, text, lines)]
+        print("--changed since %s: %d mutant(s) on changed lines" % (ref, len(names)), flush=True)
+        if not names:
+            return 0
     work = tempfile.mkdtemp(prefix="devproc-mutants-")
     env = dict(os.environ, E2E_FAIL_FAST="1")
     if not env.get("OLD_SRC"):
@@ -388,7 +540,7 @@ def main(argv):
             print("OLD_SRC is not set and there is no v0.2.0 tag: the migration checks would fail every run")
             return 2
     ignore = shutil.ignore_patterns(".git", "__pycache__", "docs")
-    lib = os.path.join("lib", "devproc_install.py")
+    lib = LIB
     base = os.path.join(work, "base")
     shutil.copytree(SRC, base, ignore=ignore)
     for name in names:
@@ -409,11 +561,19 @@ def main(argv):
     print("unmutated run ...", flush=True)
     base_env = dict(env)
     base_env.pop("E2E_FAIL_FAST")
+    key = base_key(base, env.get("OLD_SRC"))
+    done = set() if rerun else set(load_cache().get(key, []))
     for script in sorted({script_for(n) for n in names} | {"installer-e2e.sh"}):
+        if script in done:
+            print("unmutated %s: passed before on identical inputs, skipped (--rerun-base runs it)" % script,
+                  flush=True)
+            continue
         log = os.path.join(work, "base-%s.log" % script)
         if run_e2e(base, base_env, log, script) != 0:
             print("the unmutated %s run FAILED (%s); see %s" % (script, first_bad(log), work))
             return 1
+        done.add(script)
+        save_cache(key, done)
     print("unmutated run passed; %d mutant(s), %d at a time" % (len(names), jobs), flush=True)
     survived = []
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:

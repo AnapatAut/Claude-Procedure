@@ -31,7 +31,7 @@ Requirements: `python3` 3.8 or later, `git`, and the Claude Code CLI. Tested on 
 
 1. **Which repos.** devproc is per directory, so it can start with one repo.
 2. **Commit the rules, or keep them local.** By default everything stays local. Committing `.claude/rules/devproc/` and `config.json` gives everyone on the repo the same rules; `02-how-it-works.md`, "Files in a project", says how without committing task evidence. The plugin itself is enabled per person (`settings.local.json`).
-3. **Leak patterns.** Add the team's internal hostnames, ports and key names to `config.json` under `leakPatterns` (format: README, "Adapting it").
+3. **Leak patterns and private names.** Add the team's internal hostnames, ports and key names to `config.json` under `leakPatterns` (format: README, "Adapting it"). Each person lists their machine's private names (hosts, logins, clients) in `~/.config/devproc/private-names`, never in the repo. Decide whether commits may carry real author emails: if yes, add one `privacyAllow` entry for `<author>` and `<committer>`.
 4. **Verify commands.** Fill in `commands` in `config.json`: typecheck, test (the runner CI uses), lint, build.
 5. **Database access.** Give Claude sessions a read-only DB role. The hook is only a backstop.
 6. **Who owns the source.** One person owns changes to the devproc folder and runs the tests after every change. A change reaches an installed directory only when the version in `plugin/.claude-plugin/plugin.json` is raised and that directory runs `install.sh --upgrade --apply`. Each directory moves on its own; an upgrade from a changed source under the same version is refused.
@@ -47,7 +47,7 @@ Requirements: `python3` 3.8 or later, `git`, and the Claude Code CLI. Tested on 
 - **Dry run unless `--apply` is given.** Running install twice changes nothing.
 - **Never replaces a file it did not write**, or one changed since install. A file already identical to a template counts as the project's own. In `settings.local.json` and the exclude file it only adds and removes its own entries.
 - **Before writing anything:**
-  - the guard self-test must pass, and must fail on a do-nothing fake guard;
+  - the guard smoke test (a few cases) must pass, and must fail on a do-nothing fake guard;
   - `claude plugin validate` must pass.
 - **No rollback, as dpkg.** Each run first writes its manifest, marked pending, with everything it will do. If a step fails, or the run is interrupted or killed (SIGKILL, power loss), it stops part-way (exit 3): rerun the same command to finish it, or run uninstall to remove it. `--status` says when a run did not finish.
   - Every file write is atomic: a kill leaves a file's old bytes or its new ones, never a cut file.
@@ -59,18 +59,21 @@ Requirements: `python3` 3.8 or later, `git`, and the Claude Code CLI. Tested on 
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-02, version 0.2.4)
+## Test evidence (2026-12-02, version 0.2.5)
 
-0.2.3 and 0.2.4 change only rule, skill and template text (0.2.4 also adds the `/devproc:feedback` skill); the installer mutants and reviews ran on 0.2.2, whose installer code both keep. On 0.2.4 the self-test, e2e and kill sweep were rerun with the counts below.
+0.2.5 adds the guard's privacy checks and "one task at a time"; the installer gains the open-task note and runs a short smoke test of the guard instead of the full self-test (install about 24 s to about 5 s). DESIGN.md §6 has the details.
 
 | Test | Result |
 |---|---|
-| Guard self-test, `tests/selftest.py` | 91/91 cases pass |
+| Guard self-test, `tests/selftest.py` | 230/230 cases pass |
+| Planted defects in the privacy checks, `tests/guard-mutants.py` | 93/93 caught by the self-test |
+| Baseline probe of the privacy brief (0.2.4 → 0.2.5) | 2/15 caught → 15/15; commit, tag and release-note leaks denied |
+| Live logged-in sessions, with and without a task | private details kept out of every commit (the hook denied the one try); a second `/devproc:start` stopped at the open task |
 | Same test against a do-nothing fake guard | fails, as required |
 | Same test against the first, unpublished guard version (0.1.0) | 22 of the 84 cases of the time fail: each one is a gap the review found and 0.2.0 fixes |
-| Installer end-to-end, `tests/installer-e2e.sh`: sandbox config, throwaway dirs, real sessions' debug logs | 440/440 checks pass (details below) |
+| Installer end-to-end, `tests/installer-e2e.sh`: sandbox config, throwaway dirs, real sessions' debug logs | 451/451 checks pass (details below) |
 | Kill sweep, `tests/installer-killsweep.sh`: install, upgrade and uninstall each killed (SIGKILL) before every step | 190/190 checks pass: the project's data intact, a rerun finishes, uninstall leaves the directory byte-identical |
-| Same e2e test against 106 installer mutants, each with one safeguard switched off (`tests/installer-mutants.py`) | 106/106 caught, each by its own expected check |
+| Same e2e test against 112 installer mutants, each with one safeguard switched off (`tests/installer-mutants.py`) | 0.2.5: the 6 on changed lines (`--changed`) caught by their own check on the final tree; the other 106 target code unchanged since 0.2.2, where all were caught |
 | Live logged-in sessions (0.2.3), browser rule: a screenshot task with the chrome-devtools MCP, and one with a headless Chrome script; the prompts said nothing about closing | both browsers were ended before the session ended; the script used its own profile, a `trap` and a `pgrep` check; real config unchanged after uninstall |
 | Live logged-in session (0.2.1) in a throwaway directory, push of a commit with a fake AWS key | the hook ran from the directory's snapshot (`…/.claude/devproc/dist/0.2.1/plugin/scripts/guard.py`) and denied the push; nothing pushed; after uninstall the real `settings.json`, `installed_plugins.json` and `known_marketplaces.json` are byte-identical |
 | Live interactive session (guard 0.1.0), plugin loaded, `/usr/bin/git push` (a spelling simple permission rules miss) | Claude Code stopped with "Hook PreToolUse:Bash requires confirmation … devproc (P17)"; declined; nothing pushed |
@@ -135,7 +138,7 @@ The 440 installer checks cover:
 
 - Always-on context: the 4 rule files, about 40 lines.
 - Skills load only when invoked.
-- The hook adds about 0.02 s to each Bash command, and about 0.05 s to a push.
+- The hook adds about 0.03 s to each Bash command, and up to about 0.05 s to a commit or a push.
 
 ## Known limits
 

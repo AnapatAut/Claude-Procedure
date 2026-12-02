@@ -16,7 +16,7 @@ Safety rules:
     settings.local.json and the exclude file it only adds and removes its own entries;
   - inside git, TARGET must be the top level of the main checkout (Claude Code keeps
     local plugin settings there);
-  - the guard self-test must pass, and must fail on a mutant, before anything is written;
+  - the guard smoke test (tests/smoke.py) must pass, and must fail on a mutant, before anything is written;
   - as dpkg: no rollback. The first step writes the manifest, marked pending, with everything
     the run will do; a run that fails, is interrupted or is killed stops part-way, and
     rerunning it finishes it, or uninstall removes it. Every file write is atomic;
@@ -372,16 +372,16 @@ def preflight(target):
     if not re.match(r"^[0-9A-Za-z][0-9A-Za-z.+_-]*$", VERSION):
         raise Fail("plugin.json version %r cannot name a directory" % VERSION)
     guard = os.path.join(PLUGIN, "scripts", "guard.py")
-    st = os.path.join(SRC, "tests", "selftest.py")
+    st = os.path.join(SRC, "tests", "smoke.py")
     r = run([sys.executable, "-I", st, guard], check=False)
     last = (r.stdout.strip().splitlines() or ["no output"])[-1]
     if r.returncode != 0:
-        raise Fail("guard self-test failed, exit %d (%s):\n%s%s" % (r.returncode, last, r.stdout, r.stderr))
-    say("  ok: guard self-test: %s" % last)
+        raise Fail("guard smoke test failed, exit %d (%s):\n%s%s" % (r.returncode, last, r.stdout, r.stderr))
+    say("  ok: guard smoke test: %s" % last)
     r = run([sys.executable, "-I", st, os.path.join(SRC, "tests", "mutant_noop.py")], check=False)
     if r.returncode != 1:
-        raise Fail("self-test did not fail on the mutant guard (exit %d): the test proves nothing" % r.returncode)
-    say("  ok: self-test fails on a mutant guard, as it must")
+        raise Fail("smoke test did not fail on the mutant guard (exit %d): the test proves nothing" % r.returncode)
+    say("  ok: smoke test fails on a mutant guard, as it must")
     run(["claude", "plugin", "validate", PLUGIN])
     run(["claude", "plugin", "validate", SRC])
     say("  ok: claude plugin validate (plugin, marketplace)")
@@ -1125,11 +1125,11 @@ def postcheck(target, name, dist, plugin_hash, mk):
     if not snapshot_ok(dist, plugin_hash, mk):
         raise Fail("post-check: the snapshot %s differs from the source" % dist)
     guard = os.path.join(want, "scripts", "guard.py")
-    r = run([sys.executable, "-I", os.path.join(SRC, "tests", "selftest.py"), guard], check=False)
+    r = run([sys.executable, "-I", os.path.join(SRC, "tests", "smoke.py"), guard], check=False)
     if r.returncode != 0:
-        raise Fail("post-check: self-test failed on the installed guard %s" % guard)
+        raise Fail("post-check: smoke test failed on the installed guard %s" % guard)
     say("  ok: post-check: %s %s enabled for this directory, loaded from its own snapshot; "
-        "snapshot matches the source; its guard passes self-test" % (pid, VERSION))
+        "snapshot matches the source; its guard passes the smoke test" % (pid, VERSION))
 
 
 def seed_upgrade_actions(plan, m, target, files, created):
@@ -1417,6 +1417,22 @@ def previous(m):
     return dict(m, **m["previous"]) if m.get("pending") and isinstance(m.get("previous"), dict) else m
 
 
+def open_task(target):
+    """The task CURRENT names when its TASK.md has no closed or parked Status line, else None.
+    Read only; anything unreadable counts as no task."""
+    try:
+        with open(os.path.join(target, ".claude", "devproc", "CURRENT")) as f:
+            cur = f.read().strip()
+        if not cur or os.sep in cur or cur in (".", ".."):
+            return None
+        with open(os.path.join(target, ".claude", "devproc", "tasks", cur, "TASK.md"), errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return None
+    m = re.search(r"(?mi)^-\s*Status:\W*(\w+)", text)
+    return None if m and m.group(1).lower() in ("closed", "parked") else cur
+
+
 def cmd_upgrade(target, apply):
     m = load_manifest(target)
     if not m:
@@ -1486,6 +1502,11 @@ def cmd_upgrade(target, apply):
     finish_action(plan, target, m_full)
     if tidy:
         tidy()
+    task = open_task(target) if (layout < LAYOUT or base["version"] != VERSION or m.get("pending")) else None
+    if task:
+        plan.note("task %s is still open (no closed or parked Status line in its TASK.md). Running sessions "
+                  "keep the old rules and skills until restarted: close it (/devproc:close) or park it first, "
+                  "or restart its session after the upgrade" % task)
     say("plan for %s" % target)
     plan.execute()
     return 0

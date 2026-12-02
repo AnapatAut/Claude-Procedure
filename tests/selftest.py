@@ -5,8 +5,9 @@ usage: selftest.py GUARD_SCRIPT
 
 Builds throwaway git repos with a local bare remote in a temp dir, feeds the
 guard planted hook events, and compares each decision with the expected one.
-Exit 0 = every case matched. Exit 1 = a mismatch. The installer also runs this
-against tests/mutant_noop.py and requires exit 1, which proves the test can fail.
+Exit 0 = every case matched. Exit 1 = a mismatch. Run against tests/mutant_noop.py it must
+exit 1, which proves the test can fail. This is the release test; the installer runs
+tests/smoke.py (a few of these cases) instead.
 Nothing outside the temp dir is touched; no network.
 """
 import json
@@ -20,17 +21,41 @@ GUARD = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else None
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
            GIT_COMMITTER_EMAIL="t@t", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 ENV.pop("CLAUDE_PROJECT_DIR", None)
+ENV.pop("XDG_CONFIG_HOME", None)  # main() points it at the temp dir: the user's own private names stay out
 # a caller's variables naming a repository (a git hook, vcsh, yadm) would point every git call
 # here at that repository
 for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
           "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE",
           "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_CONFIG"):
     ENV.pop(k, None)
+# settings passed in the environment (commit.gpgsign=true, say) would reach every git call here
+for k in [k for k in ENV if k.startswith("GIT_CONFIG_KEY_") or k.startswith("GIT_CONFIG_VALUE_")] + [
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"]:
+    ENV.pop(k, None)
 # planted values are built at run time so this file holds no literal secret
 FAKE_KEY = "AKIA" + "Q" * 16
 FAKE_PRIVATE = "-----BEGIN " + "RSA PRIVATE KEY-----"
 FAKE_PAT = "github" + "_pat_" + "A1b2" * 8
 FAKE_ASIA = "AS" + "IA" + "Z" * 16
+# privacy plants (P8b), also built at run time: none of them names a real person, host or session
+SESS_ID = "session" + "_0" + "1AbCdEfGhIjKlMnOpQrStUvW"
+SESS_URL = "https://claude" + ".ai/code/" + SESS_ID
+TRAILER = "Claude" + "-Session: " + SESS_URL
+PRIV = "zorblax" + "-corp"          # listed in the test's private-names file
+LOCAL_PRIV = "qwv" + "netz"         # listed in a repo's .git/privacy-local
+EMAIL = "jane.doe" + "@" + "acme-corp.io"
+TSNAME = "box." + "tail9f3e2" + ".ts" + ".net"
+TSIP = "100." + "101.7.9"
+TS6 = "fd7a:" + "115c:a1e0::53"
+TSKEY = "tskey-" + "auth-k1234CNTRL-abcdefghijklmnop"
+DISCORD = "https://discord" + ".com/api/webhooks/" + "123456789/" + "AbCdEfGhIjKlMnOpQrSt"
+SLACK = "https://hooks" + ".slack.com/services/" + "T000/B000/XXXXabcd1234"
+BEARER = "Authorization: Bearer " + "q8Fz2LmN7pR4sT6vW9yA1cE3"
+SSHPUB = "ssh-ed25519 " + "AAAAC3NzaC1lZDI1NTE5AAAAIGfakefakefakefakefake"
+UUID = "3f2b8c1e" + "-9d4a-4c7b-8e21-5a6f0b9c2d71"
+OTHER_HOME = "/home/" + "zed9" + "/app"
+ECHO_NEVER = (PRIV, LOCAL_PRIV, SESS_ID, EMAIL, TSKEY, UUID, TSIP, TS6, "q8Fz2LmN7pR4", "AbCdEfGhIjKlMnOpQrSt", "XXXXabcd1234")
+WIN_HOME = "C:\\Users\\" + "zed9" + "\\x"
 
 
 def sh(*args, cwd=None):
@@ -64,8 +89,12 @@ def make_repo(root, name, remote, files=None, unpushed=None, config=None):
 
 
 def run_guard(event):
+    env = ENV
+    if isinstance(event, dict) and "_env" in event:
+        event = dict(event)
+        env = event.pop("_env")
     r = subprocess.run([sys.executable, "-I", GUARD], input=json.dumps(event) if not isinstance(event, str) else event,
-                       capture_output=True, text=True, env=ENV, timeout=60)
+                       capture_output=True, text=True, env=env, timeout=60)
     if r.returncode != 0:
         return "EXIT%d" % r.returncode, r.stderr.strip()[:200]
     out = r.stdout.strip()
@@ -84,11 +113,317 @@ def bash(cmd, cwd):
             "tool_input": {"command": cmd}, "cwd": cwd}
 
 
+def commit(d, rel, text, msg="work", env=None):
+    write(os.path.join(d, rel), text)
+    subprocess.run(["git", "add", rel], cwd=d, env=ENV, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-qm", msg], cwd=d, env=env or ENV, check=True, capture_output=True)
+
+
+def privacy_cases(tmp, remote, me):
+    """P8b: every item of the privacy list is refused on push, commit, tag and gh text; every
+    placeholder next to it passes. Returns case tuples like main()'s."""
+    A, D, N = "ask", "deny", None
+    cases = []
+    n = [0]
+
+    def repo(**kw):
+        n[0] += 1
+        return make_repo(tmp, "pv%d" % n[0], remote, **kw)
+
+    def push_case(label, text, want, must=None, **kw):
+        d = repo(unpushed={"f.txt": text + "\n"}, **kw)
+        cases.append((label, bash("git push", d), want, must or ("leak scan clean" if want == A else None)))
+
+    # file content, pushed: each private item -> deny naming its check; its placeholder -> clean
+    for label, text, check in (
+            ("session link", "see " + SESS_URL, "session-link"),
+            ("session id alone", "id " + SESS_ID, "session-link"),
+            ("chat link", "see https://claude" + ".ai/chat/" + "abcd1234efgh5678", "session-link"),
+            ("MagicDNS name", "ssh " + TSNAME, "tailnet-name"),
+            ("tailnet IPv4", "at " + TSIP, "tailnet-ip"),
+            ("tailnet IPv6", "at " + TS6, "tailnet-ipv6"),
+            ("tailscale key", "key " + TSKEY, "tailscale-key"),
+            ("discord webhook", DISCORD, "webhook-url"),
+            ("slack webhook", SLACK, "webhook-url"),
+            ("bearer token", BEARER, "bearer-token"),
+            ("ssh public key", SSHPUB, "ssh-public-key"),
+            ("real email", "mail " + EMAIL, "email"),
+            ("real uuid", "id " + UUID, "uuid"),
+            ("other user's home", "log " + OTHER_HOME, "home-path"),
+            ("windows home", "log " + WIN_HOME, "home-path"),
+            ("private name (list, any case)", "built by " + PRIV.upper(), "private-name")):
+        push_case("push: " + label, text, D, "[%s]" % check)
+    for label, text in (
+            ("placeholder tailnet", "ssh box.tail0000.ts" + ".net"),
+            ("tailnet range doc", "range 100.64.0.0/10 and fd7a:115c:a1e0::/48"),
+            ("reserved emails", "demo@example.invalid, noreply@anthropic.com, 1+x@users.noreply.github.com"),
+            ("git ssh url, image name", "git@github.com:o/r.git logo@2x.png"),
+            ("one-digit uuid", "77777777-7777-4777-8777-777777777777"),
+            ("placeholder homes", "/home/user/app /Users/Shared/x /home/runner/w"),
+            ("private name inside a word", PRIV + "x and x" + PRIV[1:]),
+            ("rule text names the trailer", "never add a `Claude" + "-Session:` line")):
+        push_case("push ok: " + label, text, A)
+    if len(me) >= 3 and me.lower() not in ("root", "user", "admin", "ubuntu", "runner", "node", "app", "dev",
+                                           "test", "build", "host", "server", "vscode", "home", "default"):
+        push_case("push: this machine's user name", "owner %s here" % me, D, "[local-user]")
+
+    # .git/privacy-local, file names, binaries, messages, authors, refs
+    d = repo()
+    write(os.path.join(d, ".git", "privacy-local"), LOCAL_PRIV + "\n")
+    commit(d, "f.txt", "on " + LOCAL_PRIV + "\n")
+    cases.append(("push: name in .git/privacy-local", bash("git push", d), D, "[private-name]"))
+    d = repo()
+    commit(d, "notes-%s.txt" % PRIV, "x\n")
+    cases.append(("push: private name in a file name", bash("git push", d), D, "[private-name]"))
+    d = repo()
+    with open(os.path.join(d, "blob.bin"), "wb") as f:
+        f.write(b"\x00\x01binary")
+    sh("git", "add", "blob.bin", cwd=d)
+    sh("git", "commit", "-qm", "bin", cwd=d)
+    cases.append(("push: binary file", bash("git push", d), D, "[binary-file]"))
+    d = repo(config={"privacyAllow": [{"check": "binary-file", "paths": ["*.png"], "reason": "logos"}]})
+    with open(os.path.join(d, "logo.png"), "wb") as f:
+        f.write(b"\x89PNG\x00\x01")
+    sh("git", "add", "logo.png", cwd=d)
+    sh("git", "commit", "-qm", "logo", cwd=d)
+    cases.append(("push ok: binary allowed by path", bash("git push", d), A, "leak scan clean"))
+    d = repo()
+    commit(d, "f.txt", "x\n", msg="fix\n\n" + TRAILER)
+    cases.append(("push: trailer in a message", bash("git push", d), D, "<message>:3 [session-trailer]"))
+    d = repo()
+    commit(d, "f.txt", "x\n", env=dict(ENV, GIT_AUTHOR_EMAIL=EMAIL))
+    cases.append(("push: real author email", bash("git push", d), D, "<author>:1 [email]"))
+    d = repo()
+    commit(d, "f.txt", "x\n")
+    sh("git", "tag", "-a", "v9", "-m", "notes " + SESS_URL, cwd=d)
+    cases.append(("push: annotated tag text", bash("git push --follow-tags", d), D, "<tag v9>"))
+    d = repo()
+    sh("git", "tag", "-a", "v8", "-m", "by " + EMAIL, cwd=d)  # on a commit the remote already has
+    cases.append(("push --tags: old commit's tag text", bash("git push --tags", d), D, "<tag v8>"))
+    cases.append(("push: that tag not pushed, not checked", bash("git push", d), A, "leak scan clean"))
+    d = repo(unpushed={"a.txt": "id " + UUID + "\n"})
+    sh("git", "config", "diff.noprefix", "true", cwd=d)
+    cases.append(("user's diff.noprefix: lines still seen", bash("git push", d), D, "a.txt:1 [uuid]"))
+    # with the user's diff.mnemonicPrefix, `git diff HEAD` names files w/<path>: an ignore glob must
+    # still fit (fixtures/*), and a file outside it must still be named by its own path
+    d = repo(unpushed={"fixtures/k.txt": "x\n", "src/k.txt": "x\n"}, config={"leakIgnorePaths": ["fixtures/*"]})
+    sh("git", "config", "diff.mnemonicPrefix", "true", cwd=d)
+    write(os.path.join(d, "fixtures", "k.txt"), FAKE_KEY + "\n")
+    write(os.path.join(d, "src", "k.txt"), FAKE_KEY + "\n")
+    cases.append(("user's diff.mnemonicPrefix: paths kept", bash("git commit -am x", d), D, "\nworktree src/k.txt:1 [aws"))
+    d = repo()
+    sh("git", "checkout", "-qb", PRIV + "-wip", cwd=d)
+    commit(d, "f.txt", "x\n")
+    cases.append(("push: new branch name", bash("git push origin HEAD", d), D, "<ref branch>"))
+    d = repo()
+    sh("git", "tag", "rel-" + PRIV, cwd=d)
+    cases.append(("push: refspec names a tag", bash("git push origin rel-" + PRIV, d), D, "<push refspec>"))
+    d = repo(unpushed={"docs/a.md": EMAIL + "\n", "src/b.txt": EMAIL + "\n"},
+             config={"privacyAllow": [{"check": "email", "match": "acme-corp\\.io$", "paths": ["docs/*"],
+                                       "reason": "the project's public contact"}]})
+    cases.append(("privacyAllow is narrow (path)", bash("git push", d), D, "src/b.txt:1 [email]"))
+    d = repo(unpushed={"a.txt": UUID + "\n"}, config={"leakPatterns": {"uuid": "(?!)"}})
+    cases.append(("leakPatterns turns a check off", bash("git push", d), A, "leak scan clean"))
+    for label, cfg in (("privacyAllow without reason", {"privacyAllow": [{"check": "email"}]}),
+                       ("privacyAllow not a list", {"privacyAllow": {"check": "email"}}),
+                       ("privacyAllow bad regex", {"privacyAllow": [{"match": "(", "reason": "r"}]})):
+        d = repo(unpushed={"a.txt": "x\n"}, config=cfg)
+        cases.append((label + " -> could NOT run", bash("git push", d), A, "could NOT run"))
+
+    # git commit / git tag: what they record
+    w = repo()
+    write(os.path.join(w, "README"), "base\nlog " + OTHER_HOME + "\n")  # tracked, changed, not staged
+    write(os.path.join(w, "msg.txt"), "fix\n\n" + TRAILER + "\n")
+    hd = "git commit -F - <<'EOF'\nfix: don't\n\n" + TRAILER + "\nEOF"
+    sub = "git commit -m \"$(cat <<'EOF'\nfix\n\n" + TRAILER + "\nEOF\n)\""
+    for label, cmd, want, must in (
+            ("commit -m clean, nothing staged", "git commit -m fix", N, None),
+            ("commit -m session link", "git commit -m 'fix, see %s'" % SESS_URL, D, "<message>:1 [session-link]"),
+            ("commit -m multi-line trailer", "git commit -m 'fix\n\n%s'" % TRAILER, D, "<message>:3 [session-trailer]"),
+            ("commit -F - heredoc trailer", hd, D, "[session-trailer]"),
+            ("commit -m $(cat <<EOF) trailer", sub, D, "[session-trailer]"),
+            ("commit --trailer", "git commit -m fix --trailer '%s'" % TRAILER, D, "[session-link]"),
+            ("commit -F file", "git commit -F msg.txt", D, "<message file>:3"),
+            ("commit -am: unstaged leak counts", "git commit -am fix", D, "README:2 [home-path]"),
+            ("commit --author real email", "git commit -m fix --author 'J <%s>'" % EMAIL, D, "<author>:1 [email]"),
+            ("path outside the message is not scanned", "ls %s >/dev/null; git commit -m fix" % OTHER_HOME, N, None),
+            ("commit via bash -c", "bash -c \"git commit -m '%s'\"" % PRIV, D, "[private-name]"),
+            ("tag -a -m session link", "git tag -a v1 -m 'see %s'" % SESS_URL, D, "[session-link]"),
+            ("tag name private", "git tag rel-" + PRIV, D, "<tag name>:1 [private-name]"),
+            ("tag list", "git tag -l", N, None),
+            ("commit --dry-run", "git commit --dry-run -am x", N, None)):
+        cases.append(("hook: " + label, bash(cmd, w), want, must))
+    s = repo()
+    write(os.path.join(s, "k.txt"), "owner " + PRIV + "\n")
+    sh("git", "add", "k.txt", cwd=s)
+    cases.append(("hook: commit, staged leak", bash("git commit -m fix", s), D, "k.txt:1 [private-name]"))
+
+    # review findings: identity, binaries, stdin, aliases, merge/notes, routes, well-known values
+    real = dict(ENV, GIT_AUTHOR_EMAIL=EMAIL, GIT_COMMITTER_EMAIL=EMAIL)
+    r = repo()
+    sh("git", "config", "user.email", EMAIL, cwd=r)
+    ri = {k: v for k, v in ENV.items() if k not in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL")}
+    for label, cmd, want, must in (
+            ("real git identity: commit denied, fix named", "git commit --allow-empty -m x", D, "noreply address"),
+            ("real git identity: lightweight tag records none", "git tag v3", N, None),
+            ("real git identity: annotated tag", "git tag -a v4 -m x", D, "<committer>:1 [email]"),
+            ("`echo git tag -a` is not a tag", "echo git tag -a v5 -m x", N, None)):
+        cases.append((label, dict(bash(cmd, r), _env=ri), want, must))
+    r2 = repo(config={"privacyAllow": [{"check": "email", "paths": ["<author>", "<committer>"],
+                                        "reason": "the owner's public identity"}]})
+    sh("git", "config", "user.email", EMAIL, cwd=r2)
+    cases.append(("real identity allowed once by the owner", dict(bash("git commit --allow-empty -m x", r2), _env=ri), N, None))
+    up = os.path.join(tmp, "up.git")
+    sh("git", "init", "-q", "--bare", up)
+    u = make_repo(tmp, "upwork", up)
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "theirs"], cwd=u, env=real, check=True)
+    sh("git", "push", "-q", "origin", "HEAD:refs/heads/upwork", cwd=u)
+    f = repo()
+    sh("git", "remote", "add", "up", up, cwd=f)
+    sh("git", "fetch", "-q", "up", cwd=f)
+    sh("git", "merge", "-q", "--no-edit", "--allow-unrelated-histories", "up/upwork", cwd=f)
+    cases.append(("fork: others' commits from another remote", bash("git push origin HEAD", f), A, "leak scan clean"))
+    b = repo()
+    with open(os.path.join(b, "logo.png"), "wb") as fh:
+        fh.write(b"\x89PNG\x00\x01")
+    write(os.path.join(b, ".gitattributes"), "*.lock -diff\n")
+    write(os.path.join(b, "deps.lock"), "resolved from " + TSNAME + "\n")
+    sh("git", "add", "logo.png", ".gitattributes", "deps.lock", cwd=b)
+    sh("git", "commit", "-qm", "assets", cwd=b)
+    cases.append(("png passes; a -diff text file is still read", bash("git push", b), D, "deps.lock:1 [tailnet-name]"))
+    g = repo()
+    with open(os.path.join(g, "icon.png"), "wb") as fh:
+        fh.write(b"\x89PNG\x00\x02")
+    sh("git", "add", "icon.png", cwd=g)
+    sh("git", "commit", "-qm", "icon", cwd=g)
+    cases.append(("push ok: a png alone", bash("git push", g), A, "leak scan clean"))
+    for label, rel, text in (
+            ("a bare /home/<word> route", "routes.js", "router.push('/home/dashboard'); dir='/home/jovyan/'\n"),
+            ("well-known uuids", "ids.py", "ns = '6ba7b810-9dad-11d1-80b4-00c04fd430c8'\n"
+                                           "ble = '0000180d-0000-1000-8000-00805f9b34fb'\n"),
+            ("project-file ids", "App.sln", "Project(\"{%s}\")\n" % UUID.upper()),
+            ("image names, forge ssh", "n.md", "icon@2x.avif git@ssh.dev.azure.com:v3/o/p/r\n")):
+        rt = repo()
+        write(os.path.join(rt, rel), text)
+        sh("git", "add", rel, cwd=rt)
+        cases.append(("hook ok: " + label, bash("git commit -m ok", rt), N, None))
+    push_case("push: this machine's user home, bare", "cd /home/" + me, D, "[home-path]")
+    sh("git", "config", "alias.ci", "commit", cwd=w)
+    for label, cmd, want, must in (
+            ("stdin from a pipe -> could NOT run", "echo x | git commit -F -", A, "could NOT run"),
+            ("here-string message", "git commit -F - <<< 'by %s'" % PRIV, D, "[private-name]"),
+            ("gh notes from a pipe -> could NOT run", "echo x | gh issue create -t a -F -", A, "could NOT run"),
+            ("commit in a folder that is no repo", "git -C %s/nope commit -m x" % tmp, A, "could NOT run"),
+            ("GIT_AUTHOR_EMAIL= on the command", "GIT_AUTHOR_EMAIL=%s git commit -m x" % EMAIL, D, "<author>"),
+            ("-c user.email= on the command", "git -c user.email=%s commit -m x" % EMAIL, D, "<author>"),
+            ("commit alias", "git ci -m 'for %s'" % PRIV, D, "[private-name]"),
+            ("merge -m", "git merge -m 'for %s' HEAD" % PRIV, D, "[private-name]"),
+            ("notes add -m", "git notes add -m 'for %s'" % PRIV, D, "[private-name]"),
+            ("file-writing heredoc is not the message", "cat > n.txt <<'EOF'\n%s\nEOF\ngit commit -m x" % PRIV, N, None),
+            ("gh api POST clean -> ask", "gh api -X POST repos/o/r/issues -f title=t", A, "publishes"),
+            ("gh api GET", "gh api repos/o/r/issues", N, None),
+            ("gh -R between the words", "gh issue -R o/r create --title t --body b", A, "publishes")):
+        cases.append(("hook: " + label, bash(cmd, w), want, must))
+    big = repo()
+    write(os.path.join(big, ".gitattributes"), "*.lock -diff\n")
+    write(os.path.join(big, "big.lock"), ("x" * 99 + "\n") * 15000 + "via " + TSNAME + "\n")
+    sh("git", "add", ".gitattributes", "big.lock", cwd=big)
+    sh("git", "commit", "-qm", "lock", cwd=big)
+    cases.append(("a -diff text file over 1 MB is read", bash("git push", big), D, "big.lock:15001 [tailnet-name]"))
+    for label, cmd, want, must in (
+            ("in if/then", "if true; then git commit -m '%s'; fi" % PRIV, D, "[private-name]"),
+            ("after if !", "if ! git commit -m '%s'; then :; fi" % PRIV, D, "[private-name]"),
+            ("in { }", "{ git commit -m '%s'; }" % PRIV, D, "[private-name]"),
+            ("after !", "! git commit -m '%s'" % PRIV, D, "[private-name]"),
+            ("nice -n 10", "nice -n 10 git commit -m '%s'" % PRIV, D, "[private-name]"),
+            ("sudo -u bob", "sudo -u bob git commit -m '%s'" % PRIV, D, "[private-name]"),
+            ("grep for commit text", "grep -rn 'git commit -m %s' ." % PRIV, N, None),
+            ("-F /dev/stdin here-string", "git commit -F /dev/stdin <<< '%s'" % PRIV, D, "[private-name]"),
+            ("gh -F /dev/stdin from a pipe", "echo x | gh issue comment 1 -F /dev/stdin", A, "could NOT run"),
+            ("commit-tree -m", "git commit-tree -m '%s' HEAD^{tree}" % PRIV, D, "[private-name]"),
+            ("python heredoc is not commit text", "python3 - <<'EOF'\nprint('%s')\nEOF\ngit commit -m ok" % OTHER_HOME, N, None),
+            ("message file written by a heredoc", "cat > m.txt <<'EOF'\nfor %s\nEOF\ngit commit -F m.txt" % PRIV, D, "<message file>:1"),
+            ("gh api graphql query", "gh api graphql -f query='query{viewer{login}}'", N, None),
+            ("gh api graphql mutation -> ask", "gh api graphql -f query='mutation{addStar(input:{}){clientMutationId}}'", A, "publishes"),
+            ("gh api -X GET with fields", "gh api -X GET search/issues -f q=bug", N, None),
+            ("gh api fields, no -X -> ask", "gh api repos/o/r/issues -f title=t", A, "publishes"),
+            ("gh pr create -d eats nothing", "gh pr create -d -t 'for %s' -b x" % PRIV, D, "<t>:1"),
+            ("gh pr merge -s eats nothing", "gh pr merge 5 -s -t 'for %s'" % PRIV, D, "<t>:1"),
+            ("gh repo create -d description", "gh repo create x --public -d 'for %s'" % PRIV, D, "<d>:1"),
+            ("heredoc kept in a variable", "MSG=$(cat <<'EOF'\nfor %s\nEOF\n)\ngit commit -m \"$MSG\"" % PRIV, D, "<here-document>:1"),
+            ("read -d '' heredoc", "read -r -d '' B <<'EOF'\nfor %s\nEOF\ngh issue create -t t --body \"$B\"" % PRIV, D, "<here-document>:1"),
+            ("gh api -XDELETE -> ask", "gh api -XDELETE repos/o/r/issues/comments/1", A, "publishes"),
+            ("graphql mutation in a file -> ask", "gh api graphql -F query=@m.graphql", A, "publishes"),
+            ("flock wrapper", "flock /tmp/l git commit -m 'for %s'" % PRIV, D, "[private-name]"),
+            ("env echo is text", "env echo git commit -m '%s'" % PRIV, N, None)):
+        cases.append(("hook: " + label, bash(cmd, w), want, must))
+    cases.append(("mcp hyphenated server", {"tool_name": "mcp__github-server__create_pull_request",
+                                            "tool_input": {"body": "x " + SESS_URL}, "cwd": w}, D, None))
+    n2 = repo()
+    commit(n2, "f.txt", "x\n")
+    sh("git", "push", "-q", "origin", "HEAD:refs/heads/pv-notes", cwd=n2)
+    sh("git", "branch", "-q", "--set-upstream-to=origin/pv-notes", cwd=n2)
+    sh("git", "notes", "add", "-m", "by " + PRIV, cwd=n2)
+    cases.append(("push: notes not sent, not checked", bash("git push", n2), A, "leak scan clean"))
+    cases.append(("push: a note's text when pushed", bash("git push origin refs/notes/commits", n2), D, "[private-name]"))
+    nb = repo()
+    sh("git", "checkout", "-qb", PRIV + "-fix", cwd=nb)
+    cases.append(("push: new branch, no new commits", bash("git push -u origin HEAD", nb), D, "<ref branch>"))
+    pn = repo()
+    commit(pn, "notes-%s.txt" % PRIV, "x\n")
+    cases.append(("a private file name is masked in the reason", bash("git push", pn), D, "notes-[private-name].txt"))
+
+    # gh: the text it sends
+    write(os.path.join(w, "notes.md"), "# v1\nfrom " + TSNAME + "\n")
+    write(os.path.join(w, "m.graphql"), "mutation { addStar(input: {}) { clientMutationId } }\n")
+    for label, cmd, want, must in (
+            ("release notes leak", "gh release create v1 --notes 'see %s'" % SESS_URL, D, "<notes>:1"),
+            ("release clean -> ask", "gh release create v1 --notes 'fixes'", A, "publishes"),
+            ("release notes file", "gh release create v1 -F notes.md", D, "<F>:2 [tailnet-name]"),
+            ("release notes from heredoc", "gh release create v1 --notes-file - <<'EOF'\n%s\nEOF" % EMAIL, D, "[email]"),
+            ("release unreadable file", "gh release create v1 -F nope.md", A, "could NOT run"),
+            ("release tag name", "gh release create %s-v1 --notes x" % PRIV, D, "<tag name>"),
+            ("pr body leak", "gh pr create --title t --body '%s'" % SESS_URL, D, "<body>:1"),
+            ("pr clean", "gh pr create --title t --body 'fix'", N, None),
+            ("issue create clean -> ask", "gh issue create --title t --body b", A, "publishes"),
+            ("issue comment leak", "gh issue comment 3 -b 'ping %s'" % EMAIL, D, "[email]"),
+            ("api field leak", "gh api repos/o/r/issues -f body='%s'" % TSKEY, D, "[tailscale-key]"),
+            ("release view", "gh release view v1", N, None)):
+        cases.append(("gh: " + label, bash(cmd, w), want, must))
+    for label, tool, tin, want in (
+            ("mcp github PR body leak", "mcp__github__create_pull_request", {"body": "x " + SESS_URL}, D),
+            ("mcp github comment clean", "mcp__github__add_issue_comment", {"body": "thanks"}, N),
+            ("mcp github issue clean -> ask", "mcp__github__create_issue", {"title": "t", "body": "b"}, A),
+            ("mcp github read", "mcp__github__get_issue", {"q": EMAIL}, N)):
+        cases.append((label, {"tool_name": tool, "tool_input": tin, "cwd": w}, want, None))
+    return cases
+
+
+def privacy_cli(tmp, pushed, untracked):
+    """(label, args, exit wanted, stdin) for the CLI scans of P8b."""
+    t = os.path.join(tmp, "post.md")
+    write(t, "Closed at abc123.\nSee " + SESS_URL + "\nby " + EMAIL + "\n")
+    ok = os.path.join(tmp, "post-ok.md")
+    write(ok, "Closed at abc123. Checks green.\n")
+    b = make_repo(tmp, "pvbin", os.path.join(tmp, "remote.git"))
+    with open(os.path.join(b, "x.bin"), "wb") as f:
+        f.write(b"\x00\x00")
+    return [("scan-text hit", ["--scan-text", t], 1, None),
+            ("scan-text clean", ["--scan-text", ok], 0, None),
+            ("scan-text stdin", ["--scan-text", "-"], 1, "owner " + PRIV + "\n"),
+            ("scan-text missing file", ["--scan-text", os.path.join(tmp, "nope")], 2, None),
+            ("scan-history sees pushed", ["--scan-history", pushed], 1, None),
+            ("scan-unpushed skips pushed", ["--scan-unpushed", pushed], 0, None),
+            ("scan-worktree binary", ["--scan-worktree", b], 1, None)]
+
+
 def main():
     if not GUARD or not os.path.isfile(GUARD):
         print(__doc__)
         return 2
     tmp = tempfile.mkdtemp(prefix="devproc-selftest-")
+    ENV["XDG_CONFIG_HOME"] = os.path.join(tmp, "xdg")
+    write(os.path.join(tmp, "xdg", "devproc", "private-names"), "# test list\n%s\n\n" % PRIV)
     remote = os.path.join(tmp, "remote.git")
     sh("git", "init", "-q", "--bare", remote)
     clean = make_repo(tmp, "clean", remote, unpushed={"a.txt": "hello\n"})
@@ -126,7 +461,7 @@ def main():
         me = os.environ.get("USER") or ""
     homep = make_repo(tmp, "homep", remote, unpushed={"p.txt": "log in /home/%s/app\n" % me})
     macp = make_repo(tmp, "macp", remote, unpushed={"p.txt": "log in /Users/%s/app\n" % me})
-    relp = make_repo(tmp, "relp", remote, unpushed={"p.txt": "see app/home/%s/x\n" % me})
+    relp = make_repo(tmp, "relp", remote, unpushed={"p.txt": "see app/home/qq7name/x\n"})
     listpat = make_repo(tmp, "listpat", remote, unpushed={"b.txt": "x\n"}, config={"leakPatterns": ["ab"]})
     strign = make_repo(tmp, "strign", remote, unpushed={"k.txt": FAKE_KEY + "\n"},
                        config={"leakIgnorePaths": "fixtures/*"})
@@ -193,7 +528,7 @@ def main():
                            "tool_input": {"query": "delete from x"}, "cwd": clean}, A),
         ("mcp sql read", {"tool_name": "mcp__supabase__execute_sql",
                           "tool_input": {"query": "select 1"}, "cwd": clean}, N),
-        ("mcp non-db tool", {"tool_name": "mcp__github__create_issue",
+        ("mcp non-db tool", {"tool_name": "mcp__wiki__search",
                              "tool_input": {"body": "drop table"}, "cwd": clean}, N),
         # robustness
         # bypasses found in review: must now deny (local) or say the scan was NOT run
@@ -214,7 +549,7 @@ def main():
         ("ASIA key id", bash("git push", asia), D),
         ("Linux home path", bash("git push", homep), D, "home-path"),
         ("macOS home path", bash("git push", macp), D, "home-path"),
-        ("relative .../home/<me> is not a home path", bash("git push", relp), A, "leak scan clean"),
+        ("relative .../home/<x> is not a home path", bash("git push", relp), A, "leak scan clean"),
         ("leakPatterns as a list -> could NOT run", bash("git push", listpat), A, "could NOT run"),
         ("leakIgnorePaths as a string -> could NOT run", bash("git push", strign), A, "could NOT run"),
         ("bad leak regex -> ask", bash("git push", badrx), A, "could NOT run"),
@@ -236,12 +571,16 @@ def main():
         ("empty event", {}, N),
     ]
 
+    cases += privacy_cases(tmp, remote, me)
+
     bad = 0
     for case in cases:
         name, ev, want = case[:3]
         must = case[3] if len(case) > 3 else None
         got, why = run_guard(ev)
         ok = got == want and (must is None or must in why)
+        if got == "deny" and any(x in why for x in ECHO_NEVER):
+            ok, why = False, "a deny reason quotes the matched text: " + why
         bad += not ok
         print("%s  %-26s want=%-5s got=%-5s %s" % ("ok " if ok else "BAD", name, want, got,
                                                   "" if ok else why.replace("\n", " | ")[:160]))
@@ -277,6 +616,14 @@ def main():
     ok = FAKE_KEY not in why
     bad += not ok
     print("%s  %-26s secret not echoed in deny reason" % ("ok " if ok else "BAD", "deny reason"))
+    for label, args, want, inp in privacy_cli(tmp, two, untracked):
+        r = subprocess.run([sys.executable, "-I", GUARD] + args, capture_output=True, text=True,
+                           env=ENV, input=inp, timeout=60)
+        ok = r.returncode == want and not any(x in r.stdout for x in (PRIV, SESS_ID, EMAIL, LOCAL_PRIV))
+        bad += not ok
+        extra += 1
+        print("%s  %-26s want=exit%d got=exit%d %s" % ("ok " if ok else "BAD", label, want, r.returncode,
+                                                      "" if ok else r.stdout.replace("\n", " | ")[:200]))
 
     subprocess.run(["rm", "-rf", tmp])
     total = len(cases) + 3 + extra

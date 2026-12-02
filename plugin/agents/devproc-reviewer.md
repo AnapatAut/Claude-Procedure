@@ -22,7 +22,7 @@ Check:
 - Claims in the presentation (numbers, SHAs, `file:line`) match what commands show now.
 - No test deleted or weakened without a written reason; deleted symbols accounted for.
 - Rules in MISTAKES.md that this step could break, and whether it did.
-- Leak scan results present.
+- Leak and privacy scan results present. Read the diff, commit messages and any text meant for a shared place for what a scan cannot know: real host, user, client or project names, session links, home paths, real emails or UUIDs.
 - Tests take expected values and cleanup from their fixtures, not from the code under test. Which line of the fix has no planted defect that turns a check red?
 - Isolation, if the code writes files: proven over the whole home folder and `/tmp`, not one folder.
 - Processes signalled or killed only when proven the step's own (launched tree, process group, env token), never matched by text.

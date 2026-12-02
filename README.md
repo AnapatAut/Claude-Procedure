@@ -12,7 +12,8 @@ Requirements: `python3` 3.8 or later, `git`, and the Claude Code CLI. Tested on 
 | Piece | Where | What it does |
 |---|---|---|
 | Rules (4 files, about 50 lines) | `<dir>/.claude/rules/devproc/` | always-on procedure: precedence, modes and stop list, git and DB safety, baseline / verify / mistakes / decisions. Project-owned: edit freely. |
-| Config | `<dir>/.claude/devproc/config.json` | typecheck / test / lint / build commands, extra leak patterns, ignored paths |
+| Config | `<dir>/.claude/devproc/config.json` | typecheck / test / lint / build commands, extra leak patterns, ignored paths, privacy exceptions |
+| Private names (optional, per user) | `~/.config/devproc/private-names` | this machine's host, user, client and project names, one per line; never in a repo. Not written by the installer |
 | Mistakes ledger | `<dir>/.claude/devproc/MISTAKES.md` | rules, ledger, recurrence ladder |
 | Plugin `devproc@devproc-<id>` (local scope) | read-only snapshot `<dir>/.claude/devproc/dist/<version>/`, enabled in `<dir>/.claude/settings.local.json` | hook + skills + reviewer agent, for this directory only. Sessions load this snapshot, never the clone |
 | Hook (PreToolUse) | plugin | see below |
@@ -24,8 +25,32 @@ What the hook does:
 - Before a **local** push, it scans the commits not yet on the target remote; a leak-pattern hit means **deny**.
 - If it cannot pin the push to a local repo (ssh, `GIT_DIR`, `--git-dir`, quoted text), it **asks** and says the scan was **not** run.
 - **Ask** on DB writes and migration commands.
+- **Privacy:** it scans what a command records or sends before it runs, and a hit means **deny**:
+  - `git commit`: staged lines, file names, the message (`-m`, `-F`, `--trailer`, here-documents and here-strings), the author (also one set with `GIT_AUTHOR_EMAIL=` or `-c user.email=`);
+  - `git tag`, `git merge -m`, `git notes add`, `git commit-tree`, git aliases for them, also inside `if`, `{ }` or after `sudo`, `nice` and the like;
+  - `gh` posts (release, PR, issue, gist, `gh api` fields) and GitHub or GitLab MCP write tools.
 
-Task folders are created by `/devproc:start` under `<dir>/.claude/devproc/tasks/<date>-<slug>/` (`TASK.md`, `DECISIONS.md`, `run/`).
+  A push scans messages, your own commits' authors, binaries and new branch and tag names too; notes only when the push names `refs/notes`. Text it cannot read (stdin from a pipe, also as `/dev/stdin`; a missing `-F` file; a folder that is not a repo) gets an **ask** that says the scan was not run.
+- **Ask** on `gh release create|edit|upload|delete`, `gh issue create`, `gh gist create|edit`, `gh repo create|edit` and `gh api` writes (a method other than GET, fields without `-X GET`, a graphql `mutation`): they publish without a push.
+
+The privacy checks refuse:
+- session links and ids (and a `Claude-Session` commit trailer);
+- tailnet names (`*.ts.net`), tailnet addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) and Tailscale keys;
+- Slack and Discord webhooks, bearer tokens and SSH public keys, on top of the credentials above;
+- emails, real UUIDs, home paths;
+- binary files other than common assets (images, fonts, `.jar`): they cannot be read. A file marked `-diff` in `.gitattributes` that is text is read and scanned (up to 20 MB);
+- this machine's user and host name (unless common words, such as `ubuntu`);
+- the names in the private-names list and in `<main .git folder>/privacy-local`.
+
+Placeholders and well-known values pass:
+- `example.com`, `*.invalid` and noreply addresses;
+- `/home/user`, and `/home/<name>` with no path below it (often a web route);
+- `tail0000.ts.net` and the address ranges themselves;
+- UUIDs made of at most three different digits (`77777777-7777-4777-8777-777777777777`), RFC 4122 namespaces, the Bluetooth base UUID, and ids in Visual Studio and Xcode project files.
+
+A hit names the check and the place, never the matched text; a private part of a file or tag name is shown as `[check]`. A commit author with a real email is a hit: the owner switches to a noreply address or allows it once (`privacyAllow`, paths `<author>` and `<committer>`). Other people's commits already on a remote are not checked for it.
+
+Task folders are created by `/devproc:start` under `<dir>/.claude/devproc/tasks/<date>-<slug>/` (`TASK.md`, `DECISIONS.md`, `run/`). `TASK.md` has a `Status:` line (open, parked with a reason, or closed with date and SHA). `/devproc:start` refuses to replace an open task: you close it (`/devproc:close`), park it or cancel. `install.sh --upgrade` notes an open task, since its session must restart to load the new rules.
 
 ## Install, upgrade, remove
 
@@ -63,13 +88,21 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
     "commands": { "typecheck": "npx tsc --noEmit", "test": "npm test", "lint": "npm run lint", "build": "npm run build" },
     "leakPatterns": { "internal-host": "\\bbuild-[0-9]+\\.corp\\b" },
     "leakIgnorePaths": ["fixtures/*"],
+    "privacyAllow": [{ "check": "email", "match": "^security@acme\\.io$", "paths": ["SECURITY.md"], "reason": "the project's public contact" }],
     "feedback": { "enabled": false, "file": ".claude/devproc/FEEDBACK.md" }
   }
   ```
 
   - `commands`: what `/devproc:verify` runs. An empty string means not set yet: verify asks once what to run and saves it.
-  - `leakPatterns`: an object of `name: Python regex`. Double each backslash in JSON. A name equal to a built-in one replaces it: `private-key`, `aws-access-key-id`, `aws-secret-key`, `github-token`, `slack-token`, `anthropic-key`, `openai-key`, `jwt`, `assigned-secret`, `url-credentials`, `home-path`. To turn a built-in off, set it to `"(?!)"`. An invalid regex, or a list instead of an object, makes scans report "could NOT run".
+  - `leakPatterns`: an object of `name: Python regex`. Double each backslash in JSON. A name equal to a built-in one replaces it: `private-key`, `aws-access-key-id`, `aws-secret-key`, `github-token`, `slack-token`, `anthropic-key`, `openai-key`, `jwt`, `assigned-secret`, `url-credentials`, and the privacy checks `session-link`, `session-trailer`, `tailnet-name`, `tailnet-ip`, `tailnet-ipv6`, `tailscale-key`, `webhook-url`, `bearer-token`, `ssh-public-key`, `email`, `uuid`, `home-path`, `local-user`, `local-host`, `private-name`. To turn a built-in off, set it to `"(?!)"`. An invalid regex, or a list instead of an object, makes scans report "could NOT run".
   - `leakIgnorePaths`: a list of `fnmatch` globs on repo-relative paths; `*` also matches `/`. Anything other than a list of strings makes scans report "could NOT run".
+  - `privacyAllow`: narrow exceptions to the leak and privacy checks, each one the owner's call. An entry has a `reason` and at least one of:
+    - `check`: a check name, or `binary-file`;
+    - `match`: a regex the matched text must fit;
+    - `paths`: globs. Labels such as `<message>`, `<author>` and `<ref branch>` stand for text that is not a file.
+
+    A hit is allowed when every key the entry gives fits. A bad entry makes scans report "could NOT run".
+  - **Private names:** `~/.config/devproc/private-names` (or under `$XDG_CONFIG_HOME`), mode 600, one name per line; `#` starts a comment. A name matches in any case where no letter or digit touches it, so `_`, `-` and `.` count as edges. List what a scan cannot know: host and machine names, logins, client and private project names. The scan also reads `<main .git folder>/privacy-local` if a repo has one; other tools read that file too.
   - `feedback`: off by default. When `enabled` is true, Claude keeps a log about devproc itself in `file` (gaps, friction, what worked), adding an entry when the issue shows up. `/devproc:feedback` prints it as one block to paste to the maintainers. devproc never sends it.
 - **Sharing the rules with a team:** see `docs/02-how-it-works.md`, "Files in a project". Never commit `.claude/devproc/` as a whole.
 - **Changing the base (a fork):**
@@ -83,7 +116,7 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
 - Writes only inside `<dir>/.claude/`, the repo's local `.git/info/exclude` (never committed), and Claude Code's plugin registry through the `claude plugin` CLI. Claude Code also keeps a cache copy, which sessions do not load; after uninstall it marks that copy orphaned and deletes it 14 days later. Never edits `~/.claude/settings.json`. (Where Claude Code never ran, the `claude` CLI itself creates its config files on first use.) No sudo. devproc itself makes no network calls.
 - **Never replaces a file it did not write**, or one changed since it wrote it. A file already identical to a template is recorded as the project's own and is never updated or removed. In `settings.local.json` and the exclude file it only adds and removes its own entries. A second install changes nothing.
 - **Preflight, before writing anything:**
-  - the guard self-test passes, and fails on a do-nothing mutant guard;
+  - the guard smoke test (`tests/smoke.py`, a few cases, under a second) passes, and fails on a do-nothing mutant guard;
   - `claude plugin validate` passes for the plugin and the marketplace.
 - **No rollback, as dpkg.** The first step of every install, upgrade, repair and uninstall writes the manifest, marked pending, with everything the run will do (the original bytes of `settings.local.json` included). A failed step, an interrupt or a kill (SIGKILL, power loss) stops the run part-way. Rerunning the same command finishes it; uninstall removes it from any state. `--status` reports a run that did not finish.
   - Every file write is atomic (temp file, fsync, rename, fsync of the folder): a kill or a power cut leaves a file's old bytes or its new ones, never a cut file.
@@ -113,15 +146,23 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
   - Above 20 MB of diff the scan does not run, and the hook asks.
 - **DB guard:** it is a backstop; only a read-only database role truly protects a database. It reads `-c`, `-f`, `<` and heredocs, and does not see SQL built at run time. An MCP tool counts as a database tool by its server or tool name (`db`, `sql`, `postgres`, `supabase`, …).
 - **False asks:** a commit message or quoted text that mentions "git push" triggers an ask that says the scan was not run. This is on purpose.
+- **Privacy scan:** it sees what passes through the hook (Bash `git commit`, `git tag`, `git push`, `gh`, GitHub/GitLab MCP tools) and the CLI scans.
+  - It does not see text posted by other tools (a tracker, chat, a browser form), a commit made by a script file, or a message built at run time (`-m "$(printf …)"`, a variable filled by another command, a file written by `printf … > f` in the same command, which is read from disk as it was before): check such text with `guard.py --scan-text FILE`. A push scans it later. A here-document kept in a variable (`MSG=$(cat <<EOF …)`) is scanned.
+  - It knows a private name only if the name is listed, or is this machine's user or host name.
+  - An email or UUID a project has to publish needs a `privacyAllow` entry.
+  - `--scan-history` checks every commit; `--scan-unpushed` checks only what a push would send.
 - **Headless `claude -p`:** there is no one to ask, so an "ask" becomes a refusal.
 - **Hook timeout:** 150 s. If Claude Code kills the hook, the command falls back to normal permission rules.
 
 ## Tests
 
 ```bash
-python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 91 cases, exit 0
+python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 230 cases, exit 0
 python3 -I tests/selftest.py tests/mutant_noop.py      # must exit 1
-tests/installer-e2e.sh                                 # sandbox CLAUDE_CONFIG_DIR + throwaway dirs, 440 checks (needs the v0.2.0 tag, or OLD_SRC)
+python3 -I tests/smoke.py plugin/scripts/guard.py      # the installer's few cases, under a second (exit 1 on tests/mutant_noop.py)
+python3 -I tests/guard-mutants.py                      # 93 planted defects in the privacy checks, each must turn the self-test red
+tests/installer-e2e.sh                                 # sandbox CLAUDE_CONFIG_DIR + throwaway dirs, 451 checks (needs the v0.2.0 tag, or OLD_SRC)
 tests/installer-killsweep.sh                           # SIGKILL before every step of install, upgrade, uninstall: 190 checks
-tests/installer-mutants.py -j 4                        # 106 mutants, each caught by its own check (hours)
+tests/installer-mutants.py -j 4 --changed              # mutants on installer lines changed since the last tag (minutes)
+tests/installer-mutants.py -j 4                        # all 112 mutants, each caught by its own check (hours; before a major release)
 ```

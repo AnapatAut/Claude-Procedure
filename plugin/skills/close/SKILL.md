@@ -1,6 +1,6 @@
 ---
 name: close
-description: Draft the tracker close comment for a devproc unit or task (header, what shipped, evidence, corrections, still open) with every number taken from commands. Use when a unit is verified and the user wants to close or report it.
+description: Close a devproc task - draft the tracker close comment (header, what shipped, evidence, corrections, still open) with every number taken from commands, and mark the task closed in TASK.md. Use when a unit or task is verified and the user wants to close or report it.
 argument-hint: "[ticket id]"
 disable-model-invocation: true
 ---
@@ -14,5 +14,7 @@ Draft a close comment for `$ARGUMENTS` (default: ticket in the task's `TASK.md`)
    - Evidence: each check with its result (no local paths, hostnames or user data in tracker text; name the check, not the folder).
    - Corrections to the plan: plan statements that turned out wrong, or "none".
    - Still open: each item with an owner or ticket, or "none".
-3. Show the draft to the user. Post it only on their go, and only with a tool they have set up for the tracker. After posting, read the item back and confirm the text landed.
-4. Never set an item to Done: that is the owner's call. "Ready for review" only with the evidence posted.
+3. Privacy: save the draft as `close.md` in that folder and run `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/guard.py" --scan-text <that file>`. Exit 1: remove what it names. Exit 2: the check did not run; say so.
+4. Show the draft and the scan result to the user. Post it only on their go, and only with a tool they have set up for the tracker. After posting, read the item back and confirm the text landed.
+5. When the owner says the task is closed (with or without a tracker post), set the `- Status:` line in `TASK.md` to `- Status: closed <date-time with offset> at <SHA>`, with the date-time and the first 12 characters of the SHA from step 1's outputs (add the line under `Ticket:` if the task has none). Leave `CURRENT` as it is: `/devproc:start` reads the status. Read the line back.
+6. Never set an item to Done: that is the owner's call. "Ready for review" only with the evidence posted.

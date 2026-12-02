@@ -4,6 +4,7 @@
 - Profile: {{PROFILE}}  (Light, Standard or Heavy; move up when a "scale up" sign appears, never down)
 - Mode: step-gated  (autonomous only with the mandate below filled in)
 - Ticket: {{TICKET}}
+- Status: open  (open; parked YYYY-MM-DD: reason; closed YYYY-MM-DDTHH:MM:SS+HH:MM at SHA)
 
 ## Scope
 What changes, and what must not.

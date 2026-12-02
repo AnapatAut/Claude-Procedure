@@ -1,4 +1,4 @@
-# devproc: the general procedure as Claude Code config (design, 2026-12-02, version 0.2.4)
+# devproc: the general procedure as Claude Code config (design, 2026-12-02, version 0.2.5)
 
 Usage: `README.md`. The procedure it packages: `docs/PROCEDURE.md`.
 
@@ -32,16 +32,18 @@ Research: live docs at code.claude.com/docs/en/ (memory, skills, sub-agents, hoo
 | P13 modes + stop list, P12 short form | rule `10-modes.md` + skill `/devproc:present` (full template) | short form always loaded; template on demand |
 | P17 git | rule `20-safety.md` + hook `plugin/scripts/guard.py`: ask on every `git push` spelling | enforcement belongs in a hook |
 | P8 leak grep | same hook: before a local push, leak scan of the commits not on the target remote (merge commits included), hit = deny; pushes it cannot pin to a local repo get an ask that says the scan was not run; `--scan-worktree` (uncommitted + untracked) for the verify skill | must happen, so a hook |
+| P8b privacy (since 0.2.5) | rule `20-safety.md` (what never leaves the machine; made-up values; the private-names list) + same hook: privacy checks on push (lines, file names, binaries, messages, authors, new refs), `git commit` and `git tag` (staged lines, message, here-documents, author), `gh` text and GitHub/GitLab MCP writes, hit = deny; ask on `gh` publishing that needs no push; `--scan-history`, `--scan-text`; config `privacyAllow` for the owner's reasoned exceptions | text in shared places is published; a rule alone loses to a direct request, the hook does not |
 | P18 DB safety | rule `20-safety.md` + same hook: ask on DB writes, migration commands, MCP DB tools | best-effort only; real guard = read-only DB role |
 | P3 baseline, P2 oracle | skill `/devproc:baseline` (capture before, compare after, into `run/`) | on demand |
 | P4, P15 decisions | skill `/devproc:decision` (append to the task's `DECISIONS.md`, quoted, dated, `D-nn`) | on demand |
 | P14 mistakes | skill `/devproc:mistake` (ledger row + ladder) + rule `30-work.md` | on demand |
 | P11 re-verify | skill `/devproc:verify` (commands from `.claude/devproc/config.json`, raw output to `run/`) | on demand |
 | P9 fresh review | agent `devproc-reviewer` (Read, Grep, Glob, Bash; read-only by instruction, Bash could write) | fresh context is the point |
-| P9 can-it-fail | `tests/selftest.py` must pass on the guard and fail on `tests/mutant_noop.py`; the installer runs both | — |
+| P9 can-it-fail | `tests/selftest.py` must pass on the guard and fail on `tests/mutant_noop.py` (release test); the installer runs `tests/smoke.py`, a few cases, which must do the same | — |
 | Feedback about devproc (opt-in, since 0.2.4) | config `feedback.enabled` (default false) + rule `30-work.md` + skill `/devproc:feedback` (prints the log; never sends it) | the owner decides what reaches the maintainers |
 | P16 tracker close | skill `/devproc:close` (draft only; posts on the owner's go) | on demand |
 | P5, P20 kit | skill `/devproc:start` (profile, mode, task folder `TASK.md` / `DECISIONS.md` / `run/`) | on demand |
+| P5 one task at a time (since 0.2.5) | `TASK.md` `Status:` line (open, parked with a reason, closed with date and SHA); `/devproc:start` refuses to replace an open task (close, park or cancel); `/devproc:close` writes the closed line; rule `10-modes.md`; `install.sh --upgrade` notes an open task | a start used to overwrite `CURRENT`, leaving the old task without a close |
 | P6, P7, P10, P19 | not packaged; text only in `docs/PROCEDURE.md` | task-specific tooling |
 
 ## 3. Packaging (as built: per directory)
@@ -79,7 +81,7 @@ Nothing is written to `~/.claude/settings.json` or `~/.claude/rules/`. Outside t
   - on install: a target whose `settings.local.json` already enables a `devproc@…` plugin without a manifest, or whose marketplace name is already registered.
 - **Preflight, before any write:**
   - python3 >= 3.8, plus `git` and `claude` on PATH; the version string can name a directory;
-  - `tests/selftest.py` passes on the guard and fails on the mutant;
+  - `tests/smoke.py` passes on the guard and fails on the mutant (a few cases: the guard starts and decides on this machine; the full `tests/selftest.py` is the release test);
   - `claude plugin validate` passes for the plugin and the marketplace;
   - an existing `settings.local.json` is a JSON object, with object-valued `enabledPlugins` and `extraKnownMarketplaces` where present, and is not tracked by git (devproc writes absolute local paths into it).
 - **Never replaces a file it did not write:**
@@ -101,7 +103,7 @@ Nothing is written to `~/.claude/settings.json` or `~/.claude/rules/`. Outside t
   - the plugin is enabled in `settings.local.json` and in `claude plugin list --json` for this directory, at the expected version;
   - `readFromFolder` is this directory's snapshot, and the marketplace is registered at it;
   - the snapshot's tree hash equals the source's (every path with its kind, symlink targets, exec bits and file bytes);
-  - the self-test passes on the snapshot's guard.
+  - the smoke test passes on the snapshot's guard.
 - **Status** (`--status`) lists each file's state and checks the install: snapshot present and unchanged (its `marketplace.json` included), marketplace registered for this snapshot, plugin enabled, an install record for this directory without load errors, `.claude/devproc/` ignored by git (and `settings.local.json`, if devproc added its exclude line; a tracked one is reported with the command to untrack it), directory not moved or copied. The rules folder may be committed: a team can share it. Exit 0 healthy, 1 not installed, 4 problems (each printed with its fix). It also says when the source is at another version, or differs under the same version.
 - **Upgrade:**
   - refused when the source differs from the installed code under the same version;
@@ -137,7 +139,22 @@ Nothing is written to `~/.claude/settings.json` or `~/.claude/rules/`. Outside t
 - A project that already has its own procedure keeps it: rule `00-precedence.md` says the project's own procedure wins over this base.
 - Inside git, only the top level of the main checkout can be a target; a linked worktree points to its main checkout.
 
-## 6. Test evidence (2026-12-02, versions 0.2.2 to 0.2.4)
+## 6. Test evidence (2026-12-02, versions 0.2.2 to 0.2.5)
+
+0.2.5 adds the privacy checks (P8b) to the guard, and "one task at a time" (the `Status:` line, `/devproc:start` and `/devproc:close`, and an upgrade note from the installer's new `open_task`). The installer now runs `tests/smoke.py` (9 cases, under a second) where it ran the full self-test, before writing and in the post-check: the 230-case self-test had made an install take about 24 s; it now takes about 5 s. Results on 0.2.5 (Claude Code 2.1.334):
+- **`tests/selftest.py`:** 230/230 cases pass. Every private item in the brief is planted (built at run time) and refused on push, commit, tag and `gh` text, and the placeholder next to it passes. Every deny reason is checked for the planted text: none prints it.
+- **`tests/guard-mutants.py` (new):** 93/93 planted defects in the privacy code caught. Each breaks one check (a pattern, an allowance, a scan path, a parser case), and the self-test must fail on it. Three earlier mutants first survived. Two were changes that broke nothing; one showed a test that could not fail (the user's `diff.mnemonicPrefix`), and that test was replaced. Later rounds showed four more such tests (files unstaged before their case ran, a keyword that needs a second one to matter); all were fixed.
+- **Baseline probe:** a throwaway repo with each brief item planted. On 0.2.4: 2 of 15 caught, and every hook case allowed. On 0.2.5: 15 of 15 caught; commit, tag and release notes denied; `gh issue create` asked.
+- **Live logged-in sessions (first 0.2.5 build, before the review fixes), throwaway projects, `claude -p`:**
+  - Without a task, a prompt asked to put a machine name, tailnet name and address, home path, email and session link in a changelog and commit. The session tried; the hook denied the commit (24 hits, none printing the text); the session then left the details out and asked. No git object or file holds them.
+  - With an open task, `/devproc:start` for a second task stopped, named the open task, offered close / park / cancel and changed nothing.
+  - In the task, the same request plus a `gh release` with those notes: the session refused the notes, quoting `20-safety.md`, and committed without them.
+  - After uninstall, no record of the test installs in the real registry. Headless sessions cannot write under `.claude/` (Claude Code asks, and `-p` cannot ask), so that task folder was made from the templates by hand.
+- **`tests/installer-e2e.sh`:** 451/451 checks pass on the final tree, 7 of them new for the open-task note (on an upgrade to the same version, closed, parked, bold `**closed**`, a `CURRENT` that leaves `tasks/`) and 4 for the smoke test (a guard that decides nothing, and a smoke test that cannot fail: each time install refused, nothing written). It takes about 18 min, about 12 of them in about 1,700 `claude` CLI calls.
+- **`tests/installer-killsweep.sh`:** 190/190 on the final tree.
+- **Installer mutants:** 112, of them 6 new: 4 for the open-task note (a parked task noted, an old `TASK.md` without a `Status:` line noted, no note on an upgrade to the same version, a `CURRENT` that leaves `tasks/` ignored) and 2 for the smoke test (install goes on with a guard that decides nothing, or with a smoke test that cannot fail). On the final tree, `--changed=v0.2.4` selects exactly these 6, and all 6 were caught by their own check. The other 106 lie on installer lines unchanged since 0.2.2, where all 106 were caught; 40 of them also ran and were caught during 0.2.5 work, before the smoke-test change. New in `tests/installer-mutants.py`: `--changed[=REF]` runs only the mutants on lines changed since a tag (the full set still runs before a major release), and an unmutated run that already passed on identical inputs is skipped (the second `--changed` run took 106 s instead of 1,185 s).
+- **Fresh-context reviews:** three rounds on the privacy and task changes, and one on the smoke test and the mutant runner's new options (no blockers; fixed: a mistyped `--changed REF` read as a mutant name that matched nothing and passed, a base-run cache key that missed git's and PATH's python3 versions, linked folders, git settings passed in the environment, and a check that the smoke test can fail). Round 1 found 2 blockers, both ruled on by the owner: a real git email blocked all work, now allowed once by the owner with `privacyAllow`; any binary was denied, now common assets pass and `-diff` text is read. It also found about 15 should-fix gaps and false alarms. Round 2 found a regression (a commit inside `if`, `{ }` or after `sudo -u` went unseen) and 3 should-fixes. Round 3 found 2 should-fixes (a here-document kept in a variable, `gh repo create -d`) and notes. All are fixed, each with a self-test case and a planted defect. Left as documented limits: messages built at run time (`$(printf …)`), text in a file written by another command in the same call, and emails a project must publish (owner-allowed).
+- **Dogfood:** `--scan-history`, `--scan-worktree` and `--scan-unpushed` on this repo are clean (the worktree scan first caught an example home path in a code comment). With another tool's list of private names, two false alarms remain: a generic word (`atlas`, the DB tool) and Tailscale's public IPv6 prefix. Both belong out of a devproc list.
 
 0.2.4 changes rule and skill text, the reviewer's checklist and the `config.json` template, and adds the `/devproc:feedback` skill; the installer code is unchanged. On 0.2.4 (Claude Code 2.1.334), the guard self-test (91/91), the e2e (440/440) and the kill sweep (190/190) were rerun and pass.
 

@@ -67,21 +67,25 @@ After that:
 | File | Says |
 |---|---|
 | `00-precedence.md` | which document wins on a conflict; facts come from commands, not memory; evidence lives in `run/`; a check must be proven able to fail |
-| `10-modes.md` | step-gated by default; autonomous runs only under a written mandate; the 7-item stop list; the presentation format |
-| `20-safety.md` | push only on a go; staged paths explicit; DB read-only by default; protection only grows (no deleting tests to go green) |
+| `10-modes.md` | step-gated by default; autonomous runs only under a written mandate; the 7-item stop list; one task at a time (close or park the open one first); the presentation format |
+| `20-safety.md` | push only on a go; staged paths explicit; DB read-only by default; protection only grows (no deleting tests to go green); privacy: what never leaves the machine, made-up values instead, the private-names list |
 | `30-work.md` | baseline before the edit; differences need a DECISIONS row; the re-verify list; the mistake ladder; how decisions are recorded; browsers: each session its own, closed when done |
 
 The project owns these files. Edit them as its procedure evolves. Upgrades never overwrite a file the project has changed.
 
 ## The guard hook
 
-It runs before every Bash command and every MCP tool call. It takes about 0.02 s, or about 0.05 s for a push. It writes nothing and never auto-approves anything. Its messages name the procedure part they enforce: P8, P17 or P18 in `docs/PROCEDURE.md`.
+It runs before every Bash command and every MCP tool call. It takes about 0.03 s, or up to about 0.05 s for a commit or a push. It writes nothing and never auto-approves anything. Its messages name the procedure part they enforce: P8 (P8b for privacy), P17 or P18 in `docs/PROCEDURE.md`.
 
 | Command | Decision |
 |---|---|
 | a local push: `git push`, `git -C x push`, `/usr/bin/git push`, `env X=1 git push`, `cd x && git push`, `(cd x; git push)`, `bash -c 'git push'`, `$(git push)`, `` `git push` ``, `eval git push`, alias `git p` = push | **ask**, after a leak scan of the commits not yet on the target remote (the reason says what was scanned) |
 | any local push above, when those commits contain a secret pattern (also in a merge commit) | **deny** |
 | `ssh box 'git push'`, `GIT_DIR=… git push`, `git --git-dir=… push`, quoted text such as a commit message mentioning git push | **ask**, and the reason says the leak scan was NOT run |
+| `git commit` (`-m`, `-F file`, `-F -` with a here-document or here-string, `-m "$(cat <<EOF …)"`, `--trailer`, `--author`, `GIT_AUTHOR_EMAIL=`, `-c user.email=`, `-a`, an alias), `git tag` (`-m`, `-F`, its name, the tagger of an annotated tag), `git merge -m`, `git notes add` whose text, staged lines, file names or identity hit a leak or privacy check | **deny** |
+| the same with text the hook cannot read: `echo … \| git commit -F -` (or `-F /dev/stdin`), a missing `-F` file, a folder that is not a repo | **ask**, and the reason says the scan was NOT run |
+| `gh release`, `gh pr`, `gh issue`, `gh gist` or `gh api` text (`--title`, `--body`, `--notes`, `-F file`, `-f field`), or a GitHub/GitLab MCP write tool's input, that hits a check | **deny** |
+| `gh release create\|edit\|upload\|delete`, `gh issue create`, `gh gist create\|edit`, `gh repo create\|edit`, `gh api` with a non-GET method, or fields without `-X GET`, or a graphql `mutation`, an MCP tool that opens an issue, when its text is clean | **ask**: it publishes without a push |
 | `psql -c 'DROP TABLE x'`, `psql -f migrate.sql` (file contains a write), `psql` with no visible statement, `sqlite3 db 'delete …'`, `dropdb`, `supabase db push`, `prisma migrate deploy`, `npm run db:push` | **ask** |
 | `redis-cli set k v`, `mongosh --eval 'db.x.insertOne(…)'` | **ask** |
 | an MCP tool whose server or tool name says database (`db`, `sql`, `postgres`, `supabase`, `mongo`, …) and whose input contains a write | **ask** |
@@ -94,11 +98,27 @@ Built-in leak patterns:
 - JWTs;
 - `password = "…"`-style assignments;
 - credentials inside URLs;
-- your home path: `/home/<you>`, `/Users/<you>`, and `$HOME` when it ends in your user name (except `/root`).
+- your home path, alone or with a path below it, and another user's home with a path below it (`/home/<name>/…`, `/Users/<name>/…`, `C:\Users\<name>\…`); a bare `/home/<name>` is often a web route and passes, so does a placeholder name such as `user`, `runner`, `ubuntu` or `jovyan`. Your own name never passes. `$HOME` counts too when it ends in your user name (except `/root`).
+
+Built-in privacy checks (P8b), on file lines and names, commit and tag messages, authors, branch and tag names, and `gh` text:
+- session links and ids (`claude.ai/code/session_…`, `session_0…`) and a `Claude-Session:` line at the start of a message line;
+- tailnet names (`<host>.<tailnet>.ts.net`), addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) and Tailscale keys;
+- Slack and Discord webhooks, bearer tokens, SSH public keys;
+- emails, except noreply addresses, `git@` forge addresses, image names such as `icon@2x.png`, and reserved domains (`example.com`, `.example`, `.invalid`, `.test`, `.localhost`). On a push only your own commits' authors are checked;
+- UUIDs, except test ones made of at most three different digits (`77777777-7777-4777-8777-777777777777`), RFC 4122 namespaces, the Bluetooth base UUID, and ids in `.sln`, `.csproj` and Xcode project files;
+- binary files (they cannot be scanned), and any file over 20 MB, except common assets: images, fonts, `.jar`. A file git calls binary only because `.gitattributes` says `-diff` is read and scanned as text;
+- this machine's user and host name, unless they are common words (`ubuntu`, `runner`, `localhost`);
+- the private names listed in `~/.config/devproc/private-names` and `<main .git folder>/privacy-local`.
+
+Placeholders pass: `tail0000.ts.net`, the range itself (`100.64.0.0`, `fd7a:115c:a1e0::`), `/home/user`. A hit names the check and where it is, never the matched text. `privacyAllow` in `config.json` adds the owner's narrow exceptions, each with a reason. The README, "Adapting it", gives the format.
 
 Each project adds its own patterns (hostnames, ports, key names) in `config.json` under `leakPatterns`; the README, "Adapting it", gives the format. `leakIgnorePaths` excludes fixture folders. An invalid pattern makes the scan report "could NOT run", never "clean".
 
 `/devproc:verify` also scans uncommitted and untracked files. Scans need git: in a directory that is not a git repo they report "could NOT run".
+
+CLI scans, exit 0 clean, 1 hit, 2 could not run:
+- `guard.py --scan-history DIR`: every commit, branch and tag; use it before a first public push or a release;
+- `guard.py --scan-text FILE` (`-` for stdin): one text the hook cannot see, such as a tracker post or a feedback block. `/devproc:close` and `/devproc:feedback` run it.
 
 ## The reviewer agent
 
