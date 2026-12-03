@@ -60,12 +60,13 @@ GitHub Projects board with an ID field, used through a board tool such as `gh-bo
   "idField": "ID",
   "refFormat": "item {id}",
   "commitSubject": "({ref})",
-  "readCommand": ["gh-board", "show", "{id}"]
+  "readCommand": ["gh-board", "show", "{id}"],
+  "postCommand": ["gh-board", "note", "{id}", "--body-file", "{file}"]
 }
 ```
 Here `/devproc:start fix-parser Light 3,4` writes `- Ticket: item 3, item 4`, and commit subjects end with `(item 3, item 4)` or name one of them. The read command runs in the project folder, so the tool finds the board bound to the repo.
 
-No `postCommand` here: `gh-board edit` replaces a whole body, and needs the body's hash from `show` (`--since`) and the writing session's name (`--as`), which a fixed command cannot carry. To add the close text, on the owner's go: `gh-board show N` (check the title is still the task's item), put the scanned `close.md` text into that body just before its last `Links:` line and add the commit or release to `Links:`, then `gh-board edit N --body-file <file> --since <body-sha256> --as <session>` and `show` again to read it back. Keep `show` output out of close text and commits: it prints the item's internal `PVTI_…` id, which the guard refuses in anything shared (`board-node-id`).
+The post command needs gh-board 0.2.0 or later: `gh-board note` adds the scanned close text as a dated note just above the item's `Links:` line and leaves the rest of the body as it was; the same note again writes nothing. It works on an item no session owns. An In Progress item whose Owner line names a session needs `--as <that session>`, which a fixed command cannot carry: gh-board refuses (exit 1) and nothing is posted; then post by hand on the owner's go, `gh-board note N --body-file <close.md> --as <session>`. Add the commit or release to the item's `Links:` line by hand (`show`, then `edit --since`). devproc never runs `gh-board done`: Done stays the owner's. With gh-board 0.1.0, leave `postCommand` out and post by hand with `show` and `edit --since`. Keep `show` output out of close text and commits: it prints the item's internal `PVTI_…` id, which the guard refuses in anything shared (`board-node-id`).
 
 GitHub Issues:
 ```json
@@ -104,7 +105,9 @@ GitHub Issues:
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-03, version 0.2.8)
+## Test evidence (2026-12-03, version 0.2.9)
+
+0.2.9 changes docs and one skill line (gh-board `note` as the post command). On 0.2.9: guard self-test 248/248, smoke 9/9, tracker test 65/65, a sandbox install.
 
 0.2.8 changes rule and skill text only: owner questions through the choice prompt. On 0.2.8: guard self-test 248/248, smoke 9/9, tracker test 65/65, a sandbox install, one fresh-context review of the text (its findings fixed).
 

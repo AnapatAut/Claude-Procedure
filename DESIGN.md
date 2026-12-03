@@ -1,4 +1,4 @@
-# devproc: the general procedure as Claude Code config (design, 2026-12-03, version 0.2.8)
+# devproc: the general procedure as Claude Code config (design, 2026-12-03, version 0.2.9)
 
 Usage: `README.md`. The procedure it packages: `docs/PROCEDURE.md`.
 
@@ -141,7 +141,9 @@ Nothing is written to `~/.claude/settings.json` or `~/.claude/rules/`. Outside t
 - A project that already has its own procedure keeps it: rule `00-precedence.md` says the project's own procedure wins over this base.
 - Inside git, only the top level of the main checkout can be a target; a linked worktree points to its main checkout.
 
-## 6. Test evidence (2026-12-03, versions 0.2.2 to 0.2.8)
+## 6. Test evidence (2026-12-03, versions 0.2.2 to 0.2.9)
+
+0.2.9 changes docs and one skill line: the GitHub Projects example uses gh-board 0.2.0's `note` as its `postCommand` (works on items no session owns; an owned item needs `--as`, posted by hand), and `/devproc:close` reads an item back after a failed post before anything else. The example passes `tracker.py check`. Results on 0.2.9: guard self-test 248/248, smoke 9/9, tracker test 65/65, a sandbox install. No fresh review (Light: docs and one skill line).
 
 0.2.8 changes rule and skill text only (from field feedback F-18 and the owner's rulings): every owner question goes through the host's choice prompt, one at a time; the recommended option is the best one that is clean and safe; proceed gates are recorded as one line under `## Gates` in `DECISIONS.md`; a push is asked by the agent with its evidence, then the hook asks too. Code unchanged apart from the version. Results on 0.2.8: guard self-test 248/248, smoke 9/9, tracker test 65/65, a sandbox install; one fresh-context review of the text found 2 blockers (the presentation said to end the turn before the prompts; any message the owner wrote counted as an answer) and 4 should-fixes (open values a choice list cannot hold, gates a mandate covers, a loose "non-critical" exception, commit missing from the gates), all fixed.
 
