@@ -46,7 +46,7 @@ import socket
 import subprocess
 import sys
 
-VERSION = "0.2.5"
+VERSION = "0.2.6"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -156,7 +156,12 @@ REMOTE_RUNNERS = {"ssh", "tsh", "mosh", "docker", "podman", "kubectl", "lxc", "v
 PUSH_RX = re.compile(r"\bgit\b.*\bpush\b", re.S)
 QUICK = re.compile(r"push|\bgit\b|\bgh\b|psql|mysql|mariadb|sqlite|mongo|redis|cockroach|clickhouse|sqlcmd|duckdb"
                    r"|pg_restore|createdb|dropdb|createuser|dropuser|migrat|db:|drizzle|prisma"
-                   r"|supabase|alembic|flyway|liquibase|atlas|dbmate|goose|knex|typeorm|sequelize|seed")
+                   r"|supabase|alembic|flyway|liquibase|atlas|dbmate|goose|knex|typeorm|sequelize|seed|tracker\.py")
+# devproc's own tracker post (scripts/tracker.py post ID FILE): it scans the text itself, but a post is
+# published like a push, so it needs the owner's go each time. Any "post" word after a tracker.py
+# mention counts, across lines and separators (a continuation, a quoted --root, a variable): a few
+# extra asks are cheaper than a missed one
+TRACKER_POST = re.compile(r"tracker\.py\b.*?(?<![\w.-])post(?![\w.-])", re.S)
 
 
 # ---------------------------------------------------------------- shell parsing
@@ -1486,6 +1491,9 @@ def decide(event):
                      + ". Shared databases are read-only by default; a write needs a written, "
                      "scoped approval with a pre-image and a verify step.")
     parts += pask
+    if TRACKER_POST.search(cmd):
+        parts.append("devproc: tracker.py post publishes to the tracker: it needs the owner's go, every time "
+                     "(tracker.py scans the text first and refuses on a hit).")
     if parts:
         return ("ask", "\n".join(parts))
     return None

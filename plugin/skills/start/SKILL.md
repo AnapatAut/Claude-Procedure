@@ -1,11 +1,11 @@
 ---
 name: start
 description: Start a task under the devproc procedure - pick the profile, create the task folder (TASK.md, DECISIONS.md, run/) and plan the baseline. Use when beginning a bug fix, feature, refactor, migration or release in a devproc project.
-argument-hint: "<task-slug> [Light|Standard|Heavy] [ticket]"
+argument-hint: "<task-slug> [Light|Standard|Heavy] [ticket ids, e.g. 3,4]"
 disable-model-invocation: true
 ---
 
-Start a devproc task. Arguments: `$ARGUMENTS` (slug, optional profile, optional ticket id).
+Start a devproc task. Arguments: `$ARGUMENTS` (slug, optional profile, optional tracker item ids such as `3,4`).
 
 1. Project root is the directory Claude Code was started in (the current working directory). If `.claude/devproc/config.json` is missing there, stop: devproc is not installed in this directory; tell the user to run `install.sh --apply <dir>`.
 2. Current task: if `.claude/devproc/CURRENT` names a task folder, read the `- Status:` line of its `TASK.md` (no such line, as in tasks made before 0.2.5, means open). If it is open, stop and ask one question, naming that task:
@@ -13,15 +13,20 @@ Start a devproc task. Arguments: `$ARGUMENTS` (slug, optional profile, optional 
    - **Park it**: ask for the reason, then set its line to `- Status: parked <YYYY-MM-DD>: <reason>`, so it can be resumed.
    - **Cancel** this start.
    Go on only when the line says `closed` or `parked`. Never overwrite `CURRENT` while it names an open task.
-3. Profile: use the argument if given. Otherwise recommend one and ask:
+3. Tracker: run `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/tracker.py" check`.
+   - Exit 3 (not set up yet): ask once, with the choice prompt, which tracker the project uses: `github-project`, `github-issues`, `jira`, `linear` or `none`. Show `tracker.py defaults <kind>` and confirm `idField`: the field that holds each item's stable id, never renumbered or reused. Never the Order field or a row position, which can hold the same numbers. Ask whether to add a read-only lookup (`readCommand`) and a post command (`postCommand`), each a list of words with `{id}` (and `{file}` for posting), run without a shell. Save the block as `tracker` in `config.json` and run `check` again.
+   - Exit 2: the block is broken. Show the message and stop.
+   - Kind `none`: the Ticket line is `none`.
+   - Otherwise the item ids come from the argument, or ask for them ("none" is allowed). Run `tracker.py ref <ids>`: exit 1 means an id does not fit `idPattern`; show it and ask again. With a `readCommand`, run `tracker.py read <id>` for each id and show id, title and status. The owner confirms these are the items before the task is created.
+4. Profile: use the argument if given. Otherwise recommend one and ask:
    - Light: bug fix, copy or config change, small UI change.
    - Standard: feature, API change, refactor inside one service.
    - Heavy: backend or DB swap, schema migration, large refactor, multi-week branch, release to prod.
-4. Create `.claude/devproc/tasks/<today YYYY-MM-DD>-<slug>/` with:
-   - `TASK.md` and `DECISIONS.md` from `${CLAUDE_PLUGIN_ROOT}/templates/`, placeholders `{{TITLE}}`, `{{DATE}}`, `{{PROFILE}}`, `{{TICKET}}` filled in, `Status: open`;
+5. Create `.claude/devproc/tasks/<today YYYY-MM-DD>-<slug>/` with:
+   - `TASK.md` and `DECISIONS.md` from `${CLAUDE_PLUGIN_ROOT}/templates/`, placeholders `{{TITLE}}`, `{{DATE}}`, `{{PROFILE}}` filled in, `{{TICKET}}` set to the `tracker.py ref` output (or `none`), `Status: open`;
    - an empty `run/` directory.
    Never overwrite an existing task folder.
-5. Write the folder name to `.claude/devproc/CURRENT` (one line). Other devproc skills read it.
-6. Fill "Scope", "Units" and "Baseline plan" in `TASK.md` from what the user said; leave unknowns as questions.
-7. Ask which mode applies: step-gated (default) or autonomous. For autonomous, change the `Mode:` line in `TASK.md` to `autonomous` and fill the mandate section from the user's own words before any work starts.
-8. Present the task folder path, the profile, the mode, and the baseline you will capture first (`/devproc:baseline`). Then stop.
+6. Write the folder name to `.claude/devproc/CURRENT` (one line). Other devproc skills read it.
+7. Fill "Scope", "Units" and "Baseline plan" in `TASK.md` from what the user said; leave unknowns as questions.
+8. Ask which mode applies: step-gated (default) or autonomous. For autonomous, change the `Mode:` line in `TASK.md` to `autonomous` and fill the mandate section from the user's own words before any work starts.
+9. Present the task folder path, the profile, the mode, and the baseline you will capture first (`/devproc:baseline`). Then stop.

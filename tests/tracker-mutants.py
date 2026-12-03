@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Planted defects for plugin/scripts/tracker.py (P9: a check that cannot fail proves nothing).
+
+usage: tracker-mutants.py
+
+Each mutant is one exact text change to a copy of tracker.py; tests/tracker-test.py must fail
+(exit 1) on every one. Exit 0 = all caught; exit 1 = a mutant survived or no longer applies.
+Copies live in a temp dir; the source is never changed.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(HERE, "..", "plugin", "scripts", "tracker.py")
+TEST = os.path.join(HERE, "tracker-test.py")
+
+MUTANTS = [
+    ("id pattern: search, not fullmatch", 'not t["_id"].fullmatch(i)]', 'not t["_id"].search(i)]'),
+    ("option-like ids allowed", 'i.startswith("-") or "{" in i', 'False or "{" in i'),
+    ("ids not split on commas", r're.split(r"[,\s]+", a)', r're.split(r"\s+", a)'),
+    ("duplicates kept", "return list(dict.fromkeys(ids))", "return ids"),
+    ("unknown keys allowed", "    if unknown:\n        raise Bad", "    if False:\n        raise Bad"),
+    ("any kind allowed", '    if kind not in KINDS:\n', '    if False:\n'),
+    ("bad regex not reported", '        out["_id"] = re.compile(out["idPattern"])', '        out["_id"] = re.compile("^[0-9]+$")'),
+    ("refFormat not checked", 'if placeholders(out["refFormat"]) != ["id"]:', 'if False:'),
+    ("commitSubject not checked", 'if placeholders(out["commitSubject"]) != ["ref"]:', 'if False:'),
+    ("shell string command allowed", "if not isinstance(c, list) or not c or", "if not c or"),
+    ("command placeholders not required", "        if need - found:\n", "        if False:\n"),
+    ("program may be a placeholder", "        if placeholders(c[0]):\n", "        if False:\n"),
+    ("unset kind counted as set", 't.get("kind", "") == ""', 'False'),
+    ("post without the privacy scan", "            if s.returncode == 1:\n", "            if False:\n"),
+    ("post on a scan that could not run", "                if s.returncode != 0:\n                    say(\"not posted: the privacy scan could NOT run",
+     "                if False:\n                    say(\"not posted: the privacy scan could NOT run"),
+    ("command exit ignored", "    if r.returncode:\n        say(\"%s exit %d\"", "    if False:\n        say(\"%s exit %d\""),
+    ("Ticket parts not checked", "        if not (part.startswith(pre) and part.endswith(post)", "        if False and (part.startswith(pre)"),
+    ("Ticket ids not checked", "        ids.append(part[len(pre):len(part) - len(post)])\n    ids_of(t, ids)",
+     "        ids.append(part[len(pre):len(part) - len(post)])"),
+    ("missing Ticket line passes", '        raise ValueError("%s has no \\"- Ticket:\\" line" % path)',
+     "        return []"),
+    ("subjects not checked", "    if missing:\n", "    if False:\n"),
+    ("subject check looks at one ref only", "if not any(p.search(subj) for p in pats):", "if not pats[-1].search(subj):"),
+    ("read: two ids run", "            if len(ids) != 1:\n                raise Bad(\"read takes one id\")", "            if False:\n                raise Bad(\"read takes one id\")"),
+    ("kind none links items", '            raise NotSet("tracker kind is none: tasks link no items")', '            pass'),
+    ("ref matched inside a longer id", 're.compile(r"(?<![0-9A-Za-z_-])" + re.escape(t["refFormat"].replace("{id}", i)) + r"(?![0-9A-Za-z_-])")',
+     're.compile(re.escape(t["refFormat"].replace("{id}", i)))'),
+    ("merged-in commits counted", '"--first-parent", "--no-merges"', '"--no-merges"'),
+    ("BASE not checked as an ancestor", '    if git("merge-base", "--is-ancestor", sha_base, "HEAD").returncode:\n',
+     '    if False:\n'),
+    ("BASE not resolved first", '    if r.returncode or base.startswith("-"):\n        raise Bad("BASE %r is not a commit" % base)',
+     '    if False:\n        raise Bad("BASE %r is not a commit" % base)'),
+    ("empty range reads as a pass", "    if not n:\n", "    if False:\n"),
+    ("comma allowed in refFormat", '    if "," in out["refFormat"]:\n', '    if False:\n'),
+    ("kind none takes any key", '        if set(t) - {"kind"}:\n', '        if False:\n'),
+    ("braces allowed in ids", ' or "{" in i or "}" in i or ', ' or '),
+    ("empty Ticket line counts as none", '    if not val or "{{" in val:\n', '    if False:\n'),
+    ("post sends the original, not the scanned copy", 'return run(fill(t["postCommand"], id=ids[0], file=copy))',
+     'return run(fill(t["postCommand"], id=ids[0], file=f))'),
+]
+
+
+def main():
+    src = open(SRC).read()
+    tmp = tempfile.mkdtemp(prefix="devproc-tracker-mutants-")
+    survived = 0
+    try:
+        base = subprocess.run([sys.executable, "-I", TEST, SRC], capture_output=True, text=True, timeout=600)
+        if base.returncode != 0:
+            print("the unmutated test FAILED: %s" % base.stdout.strip().splitlines()[-1:])
+            return 1
+        for i, (name, a, b) in enumerate(MUTANTS):
+            if src.count(a) != 1:
+                print("STALE %-40s its text occurs %d times" % (name, src.count(a)))
+                survived += 1
+                continue
+            d = os.path.join(tmp, "m%02d" % i)
+            os.makedirs(d)
+            p = os.path.join(d, "tracker.py")
+            with open(p, "w") as f:
+                f.write(src.replace(a, b))
+            r = subprocess.run([sys.executable, "-I", TEST, p], capture_output=True, text=True, timeout=600)
+            last = (r.stdout.strip().splitlines() or ["no output"])[-1]
+            if r.returncode == 1:
+                print("ok   %-40s test exit 1 (%s)" % (name, last))
+            else:
+                survived += 1
+                print("BAD  %-40s test exit %d (%s)" % (name, r.returncode, last))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("tracker mutants: %d/%d caught" % (len(MUTANTS) - survived, len(MUTANTS)))
+    return 1 if survived else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

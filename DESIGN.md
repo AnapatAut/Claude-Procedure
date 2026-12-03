@@ -1,4 +1,4 @@
-# devproc: the general procedure as Claude Code config (design, 2026-12-02, version 0.2.5)
+# devproc: the general procedure as Claude Code config (design, 2026-12-03, version 0.2.6)
 
 Usage: `README.md`. The procedure it packages: `docs/PROCEDURE.md`.
 
@@ -43,6 +43,7 @@ Research: live docs at code.claude.com/docs/en/ (memory, skills, sub-agents, hoo
 | Feedback about devproc (opt-in, since 0.2.4) | config `feedback.enabled` (default false) + rule `30-work.md` + skill `/devproc:feedback` (prints the log; never sends it) | the owner decides what reaches the maintainers |
 | P16 tracker close | skill `/devproc:close` (draft only; posts on the owner's go) | on demand |
 | P5, P20 kit | skill `/devproc:start` (profile, mode, task folder `TASK.md` / `DECISIONS.md` / `run/`) | on demand |
+| Tracker link (since 0.2.6) | config `tracker` block (`kind`, `idField`, `idPattern`, `refFormat`, `commitSubject`, optional `readCommand` / `postCommand` as word lists) + `scripts/tracker.py` (check, ref, subject, read, post, verify); `/devproc:start` asks once, checks ids, reads the items back for the owner to confirm; `tracker.py post` scans the text first and the hook asks; `/devproc:verify` checks the Ticket line and commit subjects; Done stays the owner's | an undefined "ticket id" let an owner mistake a board ID for its Order; free-text ids in shell commands could inject |
 | P5 one task at a time (since 0.2.5) | `TASK.md` `Status:` line (open, parked with a reason, closed with date and SHA); `/devproc:start` refuses to replace an open task (close, park or cancel); `/devproc:close` writes the closed line; rule `10-modes.md`; `install.sh --upgrade` notes an open task | a start used to overwrite `CURRENT`, leaving the old task without a close |
 | P6, P7, P10, P19 | not packaged; text only in `docs/PROCEDURE.md` | task-specific tooling |
 
@@ -139,7 +140,14 @@ Nothing is written to `~/.claude/settings.json` or `~/.claude/rules/`. Outside t
 - A project that already has its own procedure keeps it: rule `00-precedence.md` says the project's own procedure wins over this base.
 - Inside git, only the top level of the main checkout can be a target; a linked worktree points to its main checkout.
 
-## 6. Test evidence (2026-12-02, versions 0.2.2 to 0.2.5)
+## 6. Test evidence (2026-12-03, versions 0.2.2 to 0.2.6)
+
+0.2.6 adds the tracker link (from field feedback F-23): the `tracker` block in `config.json`, `plugin/scripts/tracker.py`, and the `start`, `close`, `present` and `verify` skill steps and the commit-subject rule that use it. The installer code is unchanged. Results on 0.2.6:
+- **`tests/tracker-test.py`:** 65/65. Fake read and post programs record their arguments: a bad id runs nothing, an option-like id (`-rf`) is refused, a post with a privacy hit or a scan that cannot run posts nothing, each bad config names its problem.
+- **`tests/tracker-mutants.py`:** 33/33 planted defects caught. Five first survived and showed weak tests (anchored default patterns hid a search-for-fullmatch defect and option-like ids, a duplicate check matched a substring, error cases checked only the exit code, no case for a scan that cannot run); the test was tightened and all were caught.
+- **Guard:** self-test 239/239 (9 new: a tracker post asks, also across a continued line, a quoted `--root` with `;`, a variable and a `./` path; `ref` and `read` stay silent), planted defects 96/96 (3 new for the post ask), smoke 9/9.
+- **Fresh-context review:** one round, no blockers. Fixed, each with a test case and a planted defect: a commit subject `item 33` counted for `item 3` (refs now match as whole words); BASE went to `git log` unchecked (an option-like BASE made git write a file; a BASE off HEAD's line gave a partial range; commits a merge brought in counted; an empty range read as a pass); the hook missed a post spelled across a continued line, a quoted `--root` with `;` or a variable; a comma in `refFormat`, an empty Ticket line, extra keys with kind `none`, braces in ids, and the posted file changing after its scan (a scanned private copy is posted).
+- **Sandbox install** of 0.2.6: smoke test passed, `tracker.py` in the snapshot, `check` reports a new project as not set up (exit 3), the guard accepts the `tracker` key, status healthy, uninstall clean. The installer e2e, kill sweep and installer mutants ran on 0.2.5 (below); 0.2.6 changes plugin content only.
 
 0.2.5 adds the privacy checks (P8b) to the guard, and "one task at a time" (the `Status:` line, `/devproc:start` and `/devproc:close`, and an upgrade note from the installer's new `open_task`). The installer now runs `tests/smoke.py` (9 cases, under a second) where it ran the full self-test, before writing and in the post-check: the 230-case self-test had made an install take about 24 s; it now takes about 5 s. Results on 0.2.5 (Claude Code 2.1.334):
 - **`tests/selftest.py`:** 230/230 cases pass. Every private item in the brief is planted (built at run time) and refused on push, commit, tag and `gh` text, and the placeholder next to it passes. Every deny reason is checked for the planted text: none prints it.

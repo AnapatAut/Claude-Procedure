@@ -2,7 +2,8 @@
 
 ## A task under devproc
 
-1. `/devproc:start fix-login-redirect Light TICKET-123`
+1. `/devproc:start fix-login-redirect Light 123`
+   - Checks `123` against the project's tracker block (`tracker.py`; asks once which tracker when there is none), looks the item up when a read command is set, and writes `- Ticket: item 123` after the owner confirms it.
    - Creates `.claude/devproc/tasks/2026-10-24-fix-login-redirect/` with `TASK.md`, `DECISIONS.md` and `run/`.
    - Records the profile (Light, Standard or Heavy) and the mode (step-gated by default).
 2. `/devproc:baseline capture login -- curl -s localhost:3000/login -i`

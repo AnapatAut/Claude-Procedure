@@ -11,5 +11,8 @@
   "feedback": {
     "enabled": false,
     "file": ".claude/devproc/FEEDBACK.md"
+  },
+  "tracker": {
+    "kind": ""
   }
 }

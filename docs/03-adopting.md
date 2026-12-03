@@ -33,8 +33,52 @@ Requirements: `python3` 3.8 or later, `git`, and the Claude Code CLI. Tested on 
 2. **Commit the rules, or keep them local.** By default everything stays local. Committing `.claude/rules/devproc/` and `config.json` gives everyone on the repo the same rules; `02-how-it-works.md`, "Files in a project", says how without committing task evidence. The plugin itself is enabled per person (`settings.local.json`).
 3. **Leak patterns and private names.** Add the team's internal hostnames, ports and key names to `config.json` under `leakPatterns` (format: README, "Adapting it"). Each person lists their machine's private names (hosts, logins, clients) in `~/.config/devproc/private-names`, never in the repo. Decide whether commits may carry real author emails: if yes, add one `privacyAllow` entry for `<author>` and `<committer>`.
 4. **Verify commands.** Fill in `commands` in `config.json`: typecheck, test (the runner CI uses), lint, build.
-5. **Database access.** Give Claude sessions a read-only DB role. The hook is only a backstop.
-6. **Who owns the source.** One person owns changes to the devproc folder and runs the tests after every change. A change reaches an installed directory only when the version in `plugin/.claude-plugin/plugin.json` is raised and that directory runs `install.sh --upgrade --apply`. Each directory moves on its own; an upgrade from a changed source under the same version is refused.
+5. **Tracker.** Which tracker tasks link to, and how an item is named. See "Tracker setup" below.
+6. **Database access.** Give Claude sessions a read-only DB role. The hook is only a backstop.
+7. **Who owns the source.** One person owns changes to the devproc folder and runs the tests after every change. A change reaches an installed directory only when the version in `plugin/.claude-plugin/plugin.json` is raised and that directory runs `install.sh --upgrade --apply`. Each directory moves on its own; an upgrade from a changed source under the same version is refused.
+
+## Tracker setup
+
+A task links to tracker items by their ids. The `tracker` block in `.claude/devproc/config.json` says what an id is, so the same number cannot be mistaken for something else. `/devproc:start` asks for it once when it is missing; `python3 -I .claude/devproc/dist/<version>/plugin/scripts/tracker.py check` validates it.
+
+What the tracker needs:
+- **A stable id per item.** Unique, never renumbered and never reused. This is `idField`. Never use an Order field or a row position: they change when items move, and they can hold the same numbers as the ids.
+- **A status** with Todo, In Progress and Done. devproc never sets Done: that stays the owner's call.
+- Optional: an Order field and an Owner line. devproc does not read them.
+
+The block:
+- `kind`: `github-project`, `github-issues`, `jira`, `linear` or `none`. `none` means no Ticket line and no ids in commit subjects.
+- `idField`, `idPattern`: the id's field and a regex an id must fully match (default digits only; an id never starts with `-`).
+- `refFormat`: how tasks, close comments and presentations name an item, with `{id}` once and no comma.
+- `commitSubject`: the text `tracker.py subject` prints for commit subjects, with `{ref}` once (the items joined by `, `). Each subject must name at least one of the task's items.
+- `readCommand`, `postCommand` (optional): lists of words, run without a shell, with `{id}` (and `{file}` for a post). `tracker.py post` scans the file for private data first and posts nothing on a hit; the hook asks before every post.
+
+GitHub Projects board with an ID field:
+```json
+"tracker": {
+  "kind": "github-project",
+  "idField": "ID",
+  "refFormat": "item {id}",
+  "commitSubject": "({ref})",
+  "readCommand": ["gh-board", "show", "{id}"],
+  "postCommand": ["gh-board", "edit", "{id}", "--append-file", "{file}"]
+}
+```
+Here `/devproc:start fix-parser Light 3,4` writes `- Ticket: item 3, item 4`, and commit subjects end with `(item 3, item 4)` or name one of them. `gh-board` stands for whatever tool the team uses for the board.
+
+GitHub Issues:
+```json
+"tracker": {
+  "kind": "github-issues",
+  "idField": "number",
+  "refFormat": "#{id}",
+  "commitSubject": "({ref})",
+  "readCommand": ["gh", "issue", "view", "{id}", "--json", "number,title,state"],
+  "postCommand": ["gh", "issue", "comment", "{id}", "--body-file", "{file}"]
+}
+```
+
+`/devproc:verify` runs `tracker.py verify`: the task's Ticket line must name items in `refFormat` (or say `none`), and every commit on the branch's own line since the baseline (first parents, not merges) must name one of them as a whole word, so `item 33` does not count for `item 3`. The baseline must be an ancestor of HEAD.
 
 ## Safety of the installer
 
@@ -59,7 +103,9 @@ Requirements: `python3` 3.8 or later, `git`, and the Claude Code CLI. Tested on 
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-02, version 0.2.5)
+## Test evidence (2026-12-03, version 0.2.6)
+
+0.2.6 adds the tracker link (`tracker` block, `scripts/tracker.py`); the installer code is unchanged. On 0.2.6: guard self-test 239/239, guard planted defects 96/96, `tests/tracker-test.py` 65/65 with all 33 of `tests/tracker-mutants.py`'s planted defects caught, one fresh-context review (its findings fixed), smoke test 9/9, and a sandbox install, status and uninstall. The installer e2e, kill sweep and installer mutants below ran on 0.2.5.
 
 0.2.5 adds the guard's privacy checks and "one task at a time"; the installer gains the open-task note and runs a short smoke test of the guard instead of the full self-test (install about 24 s to about 5 s). DESIGN.md §6 has the details.
 

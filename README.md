@@ -89,7 +89,8 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
     "leakPatterns": { "internal-host": "\\bbuild-[0-9]+\\.corp\\b" },
     "leakIgnorePaths": ["fixtures/*"],
     "privacyAllow": [{ "check": "email", "match": "^security@acme\\.io$", "paths": ["SECURITY.md"], "reason": "the project's public contact" }],
-    "feedback": { "enabled": false, "file": ".claude/devproc/FEEDBACK.md" }
+    "feedback": { "enabled": false, "file": ".claude/devproc/FEEDBACK.md" },
+    "tracker": { "kind": "github-project", "idField": "ID", "refFormat": "item {id}", "commitSubject": "({ref})" }
   }
   ```
 
@@ -103,6 +104,7 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
 
     A hit is allowed when every key the entry gives fits. A bad entry makes scans report "could NOT run".
   - **Private names:** `~/.config/devproc/private-names` (or under `$XDG_CONFIG_HOME`), mode 600, one name per line; `#` starts a comment. A name matches in any case where no letter or digit touches it, so `_`, `-` and `.` count as edges. List what a scan cannot know: host and machine names, logins, client and private project names. The scan also reads `<main .git folder>/privacy-local` if a repo has one; other tools read that file too.
+  - `tracker`: which tracker tasks link to and what an item id is (`kind` `github-project`, `github-issues`, `jira`, `linear` or `none`; `idField`, `idPattern`, `refFormat`, `commitSubject`, optional `readCommand` and `postCommand` as word lists). `/devproc:start` asks once when it is missing. docs/03-adopting.md, "Tracker setup", has the details and examples.
   - `feedback`: off by default. When `enabled` is true, Claude keeps a log about devproc itself in `file` (gaps, friction, what worked), adding an entry when the issue shows up. `/devproc:feedback` prints it as one block to paste to the maintainers. devproc never sends it.
 - **Sharing the rules with a team:** see `docs/02-how-it-works.md`, "Files in a project". Never commit `.claude/devproc/` as a whole.
 - **Changing the base (a fork):**
@@ -157,10 +159,12 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
 ## Tests
 
 ```bash
-python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 230 cases, exit 0
+python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 239 cases, exit 0
 python3 -I tests/selftest.py tests/mutant_noop.py      # must exit 1
+python3 -I tests/tracker-test.py plugin/scripts/tracker.py  # tracker link: ids, refs, commands, Ticket line, commit subjects
+python3 -I tests/tracker-mutants.py                    # 33 planted defects in tracker.py, each must turn its test red
 python3 -I tests/smoke.py plugin/scripts/guard.py      # the installer's few cases, under a second (exit 1 on tests/mutant_noop.py)
-python3 -I tests/guard-mutants.py                      # 93 planted defects in the privacy checks, each must turn the self-test red
+python3 -I tests/guard-mutants.py                      # 96 planted defects in the privacy and tracker-post checks, each must turn the self-test red
 tests/installer-e2e.sh                                 # sandbox CLAUDE_CONFIG_DIR + throwaway dirs, 451 checks (needs the v0.2.0 tag, or OLD_SRC)
 tests/installer-killsweep.sh                           # SIGKILL before every step of install, upgrade, uninstall: 190 checks
 tests/installer-mutants.py -j 4 --changed              # mutants on installer lines changed since the last tag (minutes)
