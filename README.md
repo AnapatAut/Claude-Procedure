@@ -95,7 +95,7 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
   ```
 
   - `commands`: what `/devproc:verify` runs. An empty string means not set yet: verify asks once what to run and saves it.
-  - `leakPatterns`: an object of `name: Python regex`. Double each backslash in JSON. A name equal to a built-in one replaces it: `private-key`, `aws-access-key-id`, `aws-secret-key`, `github-token`, `slack-token`, `anthropic-key`, `openai-key`, `jwt`, `assigned-secret`, `url-credentials`, and the privacy checks `session-link`, `session-trailer`, `tailnet-name`, `tailnet-ip`, `tailnet-ipv6`, `tailscale-key`, `webhook-url`, `bearer-token`, `ssh-public-key`, `email`, `uuid`, `home-path`, `local-user`, `local-host`, `private-name`. To turn a built-in off, set it to `"(?!)"`. An invalid regex, or a list instead of an object, makes scans report "could NOT run".
+  - `leakPatterns`: an object of `name: Python regex`. Double each backslash in JSON. A name equal to a built-in one replaces it: `private-key`, `aws-access-key-id`, `aws-secret-key`, `github-token`, `slack-token`, `anthropic-key`, `openai-key`, `jwt`, `assigned-secret`, `url-credentials`, and the privacy checks `session-link`, `session-trailer`, `tailnet-name`, `tailnet-ip`, `tailnet-ipv6`, `tailscale-key`, `webhook-url`, `bearer-token`, `ssh-public-key`, `board-node-id`, `email`, `uuid`, `home-path`, `local-user`, `local-host`, `private-name`. To turn a built-in off, set it to `"(?!)"`. An invalid regex, or a list instead of an object, makes scans report "could NOT run".
   - `leakIgnorePaths`: a list of `fnmatch` globs on repo-relative paths; `*` also matches `/`. Anything other than a list of strings makes scans report "could NOT run".
   - `privacyAllow`: narrow exceptions to the leak and privacy checks, each one the owner's call. An entry has a `reason` and at least one of:
     - `check`: a check name, or `binary-file`;
@@ -159,12 +159,12 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
 ## Tests
 
 ```bash
-python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 239 cases, exit 0
+python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 248 cases, exit 0
 python3 -I tests/selftest.py tests/mutant_noop.py      # must exit 1
 python3 -I tests/tracker-test.py plugin/scripts/tracker.py  # tracker link: ids, refs, commands, Ticket line, commit subjects
 python3 -I tests/tracker-mutants.py                    # 33 planted defects in tracker.py, each must turn its test red
 python3 -I tests/smoke.py plugin/scripts/guard.py      # the installer's few cases, under a second (exit 1 on tests/mutant_noop.py)
-python3 -I tests/guard-mutants.py                      # 96 planted defects in the privacy and tracker-post checks, each must turn the self-test red
+python3 -I tests/guard-mutants.py                      # 101 planted defects in the privacy and tracker-post checks, each must turn the self-test red
 tests/installer-e2e.sh                                 # sandbox CLAUDE_CONFIG_DIR + throwaway dirs, 451 checks (needs the v0.2.0 tag, or OLD_SRC)
 tests/installer-killsweep.sh                           # SIGKILL before every step of install, upgrade, uninstall: 190 checks
 tests/installer-mutants.py -j 4 --changed              # mutants on installer lines changed since the last tag (minutes)

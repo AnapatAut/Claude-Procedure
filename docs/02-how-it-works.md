@@ -105,6 +105,7 @@ Built-in privacy checks (P8b), on file lines and names, commit and tag messages,
 - session links and ids (`claude.ai/code/session_…`, `session_0…`) and a `Claude-Session:` line at the start of a message line;
 - tailnet names (`<host>.<tailnet>.ts.net`), addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) and Tailscale keys;
 - Slack and Discord webhooks, bearer tokens, SSH public keys;
+- GitHub Projects node ids (`PVT_…`, `PVTI_…`): a private board's internal ids; name items as `item N`. In a `gh api` call (fields, query, input) they are addresses and pass, so text sent that way that names one is not caught;
 - emails, except noreply addresses, `git@` forge addresses, image names such as `icon@2x.png`, and reserved domains (`example.com`, `.example`, `.invalid`, `.test`, `.localhost`). On a push only your own commits' authors are checked;
 - UUIDs, except test ones made of at most three different digits (`77777777-7777-4777-8777-777777777777`), RFC 4122 namespaces, the Bluetooth base UUID, and ids in `.sln`, `.csproj` and Xcode project files;
 - binary files (they cannot be scanned), and any file over 20 MB, except common assets: images, fonts, `.jar`. A file git calls binary only because `.gitattributes` says `-diff` is read and scanned as text;

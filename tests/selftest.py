@@ -53,8 +53,9 @@ SLACK = "https://hooks" + ".slack.com/services/" + "T000/B000/XXXXabcd1234"
 BEARER = "Authorization: Bearer " + "q8Fz2LmN7pR4sT6vW9yA1cE3"
 SSHPUB = "ssh-ed25519 " + "AAAAC3NzaC1lZDI1NTE5AAAAIGfakefakefakefakefake"
 UUID = "3f2b8c1e" + "-9d4a-4c7b-8e21-5a6f0b9c2d71"
+NODE = "PVTI" + "_lAHOZZ99zz_M4AbCdEfGhIjK"
 OTHER_HOME = "/home/" + "zed9" + "/app"
-ECHO_NEVER = (PRIV, LOCAL_PRIV, SESS_ID, EMAIL, TSKEY, UUID, TSIP, TS6, "q8Fz2LmN7pR4", "AbCdEfGhIjKlMnOpQrSt", "XXXXabcd1234")
+ECHO_NEVER = (PRIV, LOCAL_PRIV, SESS_ID, EMAIL, TSKEY, UUID, NODE, TSIP, TS6, "q8Fz2LmN7pR4", "AbCdEfGhIjKlMnOpQrSt", "XXXXabcd1234")
 WIN_HOME = "C:\\Users\\" + "zed9" + "\\x"
 
 
@@ -149,6 +150,9 @@ def privacy_cases(tmp, remote, me):
             ("ssh public key", SSHPUB, "ssh-public-key"),
             ("real email", "mail " + EMAIL, "email"),
             ("real uuid", "id " + UUID, "uuid"),
+            ("board node id", "item " + NODE, "board-node-id"),
+            ("board id", "board PVT" + "_kwHOZZ99zz_M4AbCd1", "board-node-id"),
+            ("node id after an underscore", "ref_" + NODE, "board-node-id"),
             ("other user's home", "log " + OTHER_HOME, "home-path"),
             ("windows home", "log " + WIN_HOME, "home-path"),
             ("private name (list, any case)", "built by " + PRIV.upper(), "private-name")):
@@ -159,6 +163,8 @@ def privacy_cases(tmp, remote, me):
             ("reserved emails", "demo@example.invalid, noreply@anthropic.com, 1+x@users.noreply.github.com"),
             ("git ssh url, image name", "git@github.com:o/r.git logo@2x.png"),
             ("one-digit uuid", "77777777-7777-4777-8777-777777777777"),
+            ("node id placeholder", "never commit a `PVTI_…` id or PVT_x"),
+            ("constant named like a node id", "PVT_TIMEOUT_SECONDS = 30; PVTEST_ENVIRONMENT"),
             ("placeholder homes", "/home/user/app /Users/Shared/x /home/runner/w"),
             ("private name inside a word", PRIV + "x and x" + PRIV[1:]),
             ("rule text names the trailer", "never add a `Claude" + "-Session:` line")):
@@ -567,6 +573,10 @@ def main():
         ("mcp docs query tool", {"tool_name": "mcp__wiki__query",
                                  "tool_input": {"q": "how do I drop a table"}, "cwd": clean}, N),
         ("Edit tool", {"tool_name": "Edit", "tool_input": {"file_path": "x"}, "cwd": clean}, N),
+        ("gh api graphql read with a node id", bash("gh api graphql -f query='query{node(id:\"%s\"){id}}'" % NODE, clean), N),
+        ("gh api mutation with a node id field", bash("gh api graphql -f query='mutation($i:ID!){x(id:$i)}' -f i=%s" % NODE, clean), A),
+        ("gh api graphql query from a here-document", bash("gh api graphql --input - <<'EOF'\n{\"query\": \"query{node(id:\\\"%s\\\"){id}}\"}\nEOF" % NODE, clean), N),
+        ("gh issue body with a node id", bash("gh issue create --title t --body 'see %s'" % NODE, clean), D),
         ("tracker post asks", bash("python3 -I .claude/devproc/dist/0.2.6/plugin/scripts/tracker.py post 3 run/close.md", clean), A),
         ("tracker --root post asks", bash('python3 "/x/scripts/tracker.py" --root . post 3 c.md', clean), A),
         ("tracker post, continued line", bash("python3 /x/scripts/tracker.py \\\n  post 3 c.md", clean), A),

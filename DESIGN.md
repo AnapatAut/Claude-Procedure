@@ -1,4 +1,4 @@
-# devproc: the general procedure as Claude Code config (design, 2026-12-03, version 0.2.6)
+# devproc: the general procedure as Claude Code config (design, 2026-12-03, version 0.2.7)
 
 Usage: `README.md`. The procedure it packages: `docs/PROCEDURE.md`.
 
@@ -140,7 +140,9 @@ Nothing is written to `~/.claude/settings.json` or `~/.claude/rules/`. Outside t
 - A project that already has its own procedure keeps it: rule `00-precedence.md` says the project's own procedure wins over this base.
 - Inside git, only the top level of the main checkout can be a target; a linked worktree points to its main checkout.
 
-## 6. Test evidence (2026-12-03, versions 0.2.2 to 0.2.6)
+## 6. Test evidence (2026-12-03, versions 0.2.2 to 0.2.7)
+
+0.2.7 follows the answers of the board tool's maintainers: a built-in privacy check `board-node-id` (GitHub Projects node ids, which hold lowercase letters, so constants like `PVT_TIMEOUT_SECONDS` pass; allowed inside `gh api` calls, where they are addresses), `/devproc:close` re-reads each item before a post and stops if the read fails, and docs on where a close note goes on a board item (before its `Links:` line). Results on 0.2.7: guard self-test 248/248 (9 new), planted defects 101/101 (5 new), smoke 9/9, `--scan-history` and `--scan-worktree` on this repo clean, a sandbox install, status and uninstall. One fresh-context review: a read-only `gh api graphql` query carrying a node id was denied (now allowed in any `gh api` call), a constant named like an id matched, and an id right after an underscore was missed; all fixed. A planted defect then showed node ids in a `gh api` here-document were still denied while the same id in a field passed; the allowance now covers the whole `gh api` call. Tracker and installer code unchanged since 0.2.6 and 0.2.5.
 
 0.2.6 adds the tracker link (from field feedback F-23): the `tracker` block in `config.json`, `plugin/scripts/tracker.py`, and the `start`, `close`, `present` and `verify` skill steps and the commit-subject rule that use it. The installer code is unchanged. Results on 0.2.6:
 - **`tests/tracker-test.py`:** 65/65. Fake read and post programs record their arguments: a bad id runs nothing, an option-like id (`-rf`) is refused, a post with a privacy hit or a scan that cannot run posts nothing, each bad config names its problem.

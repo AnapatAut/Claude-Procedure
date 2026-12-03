@@ -46,7 +46,7 @@ import socket
 import subprocess
 import sys
 
-VERSION = "0.2.6"
+VERSION = "0.2.7"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -82,6 +82,9 @@ PRIVACY_PATTERNS = {
                    r"|discord(?:app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_-]+",
     "bearer-token": r"(?i)\bbearer[ \t]+[A-Za-z0-9._~+/-]{20,}=*",
     "ssh-public-key": r"\b(?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp[0-9]+) AAAA[0-9A-Za-z+/]{16,}",
+    # GitHub Projects (v2) node ids (a board, its items and fields): internal ids of a private board
+    # (real ids hold lowercase letters, so a constant such as PVT_TIMEOUT_SECONDS is not one)
+    "board-node-id": r"(?<![A-Za-z])PVT[A-Z]{0,4}_(?=[0-9A-Za-z_-]*[a-z])[0-9A-Za-z_-]{10,}",
     "email": r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b",
     "uuid": r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
     "home-path": r"(?<![\w.-])(?:/home|/Users)/[A-Za-z0-9_][A-Za-z0-9._-]*/?|(?i:\b[a-z]:\\Users\\)[A-Za-z0-9_][A-Za-z0-9._-]*\\?",
@@ -1331,6 +1334,9 @@ def gh_call_hits(cwd, rest, stdin):
         hits = []
         for label, t in texts:
             hits += sc.lines("", label, t)
+        if group == "api":
+            # in an API call (its fields, query, input) a node id is the board's address, not published text
+            hits = [h for h in hits if h[3] != "board-node-id"]
         return hits, "%d text(s) scanned%s" % (len(texts), sc.note()), what, publishes
     except ScanError as e:
         return None, str(e), what, publishes
