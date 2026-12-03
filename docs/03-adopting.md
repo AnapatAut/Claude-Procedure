@@ -53,18 +53,19 @@ The block:
 - `commitSubject`: the text `tracker.py subject` prints for commit subjects, with `{ref}` once (the items joined by `, `). Each subject must name at least one of the task's items.
 - `readCommand`, `postCommand` (optional): lists of words, run without a shell, with `{id}` (and `{file}` for a post). `tracker.py post` scans the file for private data first and posts nothing on a hit; the hook asks before every post.
 
-GitHub Projects board with an ID field:
+GitHub Projects board with an ID field, used through a board tool such as `gh-board` (draft items with ID, Status and Order fields; items named "item N"):
 ```json
 "tracker": {
   "kind": "github-project",
   "idField": "ID",
   "refFormat": "item {id}",
   "commitSubject": "({ref})",
-  "readCommand": ["gh-board", "show", "{id}"],
-  "postCommand": ["gh-board", "edit", "{id}", "--append-file", "{file}"]
+  "readCommand": ["gh-board", "show", "{id}"]
 }
 ```
-Here `/devproc:start fix-parser Light 3,4` writes `- Ticket: item 3, item 4`, and commit subjects end with `(item 3, item 4)` or name one of them. `gh-board` stands for whatever tool the team uses for the board.
+Here `/devproc:start fix-parser Light 3,4` writes `- Ticket: item 3, item 4`, and commit subjects end with `(item 3, item 4)` or name one of them. The read command runs in the project folder, so the tool finds the board bound to the repo.
+
+No `postCommand` here: `gh-board edit` replaces a whole body, and needs the body's hash from `show` (`--since`) and the writing session's name (`--as`), which a fixed command cannot carry. To add the close text, on the owner's go: `gh-board show N`, append the scanned `close.md` text to that body in a file, `gh-board edit N --body-file <file> --since <body-sha256> --as <session>`, then `show` again to read it back. Keep `show` output (it prints the item's internal `PVTI_…` id) out of close text and commits.
 
 GitHub Issues:
 ```json
