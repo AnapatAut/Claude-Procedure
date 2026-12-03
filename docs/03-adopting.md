@@ -61,12 +61,12 @@ GitHub Projects board with an ID field, used through a board tool such as `gh-bo
   "refFormat": "item {id}",
   "commitSubject": "({ref})",
   "readCommand": ["gh-board", "show", "{id}"],
-  "postCommand": ["gh-board", "note", "{id}", "--body-file", "{file}"]
+  "postCommand": ["gh-board", "note", "{id}", "--body-file", "{file}", "--as", "<session name>"]
 }
 ```
 Here `/devproc:start fix-parser Light 3,4` writes `- Ticket: item 3, item 4`, and commit subjects end with `(item 3, item 4)` or name one of them. The read command runs in the project folder, so the tool finds the board bound to the repo.
 
-The post command needs gh-board 0.2.0 or later: `gh-board note` adds the scanned close text as a dated note just above the item's `Links:` line and leaves the rest of the body as it was; the same note again writes nothing. It works on an item no session owns. An In Progress item whose Owner line names a session needs `--as <that session>`, which a fixed command cannot carry: gh-board refuses (exit 1) and nothing is posted; then post by hand on the owner's go, `gh-board note N --body-file <close.md> --as <session>`. Add the commit or release to the item's `Links:` line by hand (`show`, then `edit --since`). devproc never runs `gh-board done`: Done stays the owner's. With gh-board 0.1.0, leave `postCommand` out and post by hand with `show` and `edit --since`. Keep `show` output out of close text and commits: it prints the item's internal `PVTI_…` id, which the guard refuses in anything shared (`board-node-id`).
+The post command needs gh-board 0.2.0 or later: `gh-board note` adds the scanned close text as a dated note just above the item's `Links:` line and leaves the rest of the body as it was; the same note again writes nothing. `note` always needs `--as` with the exact name of the session that works in this folder (it signs the note with it); without it gh-board exits 2 and posts nothing. Put that name in place of `<session name>`, and update it when the session is renamed. `config.json` is not committed (the installer adds it to the git exclude file), so the name stays local. gh-board posts to an item no session owns, or one this session owns. An item owned by another session is refused (exit 1) and nothing is posted; then post by hand on the owner's go, `gh-board note N --body-file <close.md> --as <that session>`. Add the commit or release to the item's `Links:` line by hand (`show`, then `edit --since`). devproc never runs `gh-board done`: Done stays the owner's. With gh-board 0.1.0, leave `postCommand` out and post by hand with `show` and `edit --since`. Keep `show` output out of close text and commits: it prints the item's internal `PVTI_…` id, which the guard refuses in anything shared (`board-node-id`).
 
 GitHub Issues:
 ```json
@@ -105,7 +105,9 @@ GitHub Issues:
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-03, version 0.2.9)
+## Test evidence (2026-12-03, version 0.2.10)
+
+0.2.10 fixes the gh-board post command in the docs: `note` needs `--as <session name>`, so the example carries it (0.2.9's example exited 2 and posted nothing). On 0.2.10: guard self-test 248/248, smoke 9/9, tracker test 65/65, the example passes `tracker.py check`, a sandbox install.
 
 0.2.9 changes docs and one skill line (gh-board `note` as the post command). On 0.2.9: guard self-test 248/248, smoke 9/9, tracker test 65/65, a sandbox install.
 
