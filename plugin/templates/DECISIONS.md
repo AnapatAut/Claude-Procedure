@@ -9,3 +9,6 @@ Differences from the baseline that are allowed. Anything not listed is a regress
 |---|---|---|---|---|
 
 ## Rulings
+
+## Gates
+One line per proceed gate (go for a step, apply, commit, push, close): date-time, gate, the chosen label quoted.

@@ -104,7 +104,9 @@ GitHub Issues:
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-03, version 0.2.7)
+## Test evidence (2026-12-03, version 0.2.8)
+
+0.2.8 changes rule and skill text only: owner questions through the choice prompt. On 0.2.8: guard self-test 248/248, smoke 9/9, tracker test 65/65, a sandbox install, one fresh-context review of the text (its findings fixed).
 
 0.2.7 adds the `board-node-id` privacy check and a re-read before a tracker post. On 0.2.7: guard self-test 248/248, planted defects 101/101, smoke 9/9, one fresh-context review (its findings fixed), a sandbox install.
 

@@ -68,7 +68,7 @@ After that:
 | File | Says |
 |---|---|
 | `00-precedence.md` | which document wins on a conflict; facts come from commands, not memory; evidence lives in `run/`; a check must be proven able to fail |
-| `10-modes.md` | step-gated by default; autonomous runs only under a written mandate; the 7-item stop list; one task at a time (close or park the open one first); the presentation format |
+| `10-modes.md` | step-gated by default; every owner question asked with the host's choice prompt, one at a time, the best clean and safe option first and marked (Recommended); autonomous runs only under a written mandate; the 7-item stop list; one task at a time (close or park the open one first); the presentation format |
 | `20-safety.md` | push only on a go; staged paths explicit; DB read-only by default; protection only grows (no deleting tests to go green); privacy: what never leaves the machine, made-up values instead, the private-names list |
 | `30-work.md` | baseline before the edit; differences need a DECISIONS row; the re-verify list; the mistake ladder; how decisions are recorded; browsers: each session its own, closed when done |
 

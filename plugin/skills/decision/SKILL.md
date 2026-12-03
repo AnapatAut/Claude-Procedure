@@ -1,22 +1,32 @@
 ---
 name: decision
-description: Record an owner's ruling or an allowed difference in the task's DECISIONS.md, quoted and dated, with a stable id. Use right after the user answers a product or scope question, or approves an expected change.
+description: Ask the owner a question with the choice prompt, and record the answer in the task's DECISIONS.md - a ruling or an allowed difference (quoted, dated, stable id) or a proceed gate (one line). Use for every owner question - a product or scope ruling, an expected change, or a go for a step, apply, push or close.
 argument-hint: "<short question or change>"
 ---
 
 Record a decision for: `$ARGUMENTS`.
 
 1. File: `.claude/devproc/tasks/<CURRENT>/DECISIONS.md`. No CURRENT file: ask the user to run `/devproc:start` first, or to name the task folder.
-2. Only the owner's own words count. If the user has not answered yet, ask first: one decision per message, recommended option first and marked, then the other options (2-4 in all), and which of verify, planted defects and independent review ran on the state you recommend. Several open decisions: ask them one by one. Do not record your own guess as a ruling.
-3. Next id: highest existing `D-nn` + 1, two digits.
-4. Append under "## Rulings":
+2. Only the owner's own words count. If the owner has not answered yet, ask first, with the host's choice tool (Claude Code: AskUserQuestion; free text only when the host has none):
+   - One question per prompt. Several open questions: ask them one by one, each in its own prompt.
+   - 2-4 real options. The recommended one comes first, its label ending in "(Recommended)": the best option that is clean and safe. When the best one overall is not clean or safe, recommend the clean, safe one and say in the other's description what it gains and risks.
+   - Each option has a one-line description of what happens if it is chosen. Keep the host's own free-text answer ("Other"); never add a fake "Other" option.
+   - The prompt can hide earlier text, so make it stand alone: name the task or item, and say which of verify, planted defects and independent review ran on the state you recommend.
+   - Two kinds. A **proceed gate** (go for a step, apply, commit, push, deploy, close, mark closed): header `Proceed?`, the question starts with "How to proceed:", options such as "<do the step> (Recommended)", "Wait", and "Undo" where it applies. A **decision** (product, scope, design, a file's content): a short topic header (at most 12 characters).
+   - Open values (item ids, a command, a reason): offer the likely values as options; the owner types any other in the host's free-text answer.
+   - In an autonomous run, skip a proceed gate the written mandate in `TASK.md` covers. Never skip a stop-list item (`10-modes.md`).
+   - A dismissed prompt is no answer: do not go on. A message the owner writes instead counts only if it answers this question; an unclear or unrelated message ("ok", another topic) is no answer: ask again. "Proceed" in the owner's own words still means apply, verify and present, never commit.
+   Do not record your own guess as an answer.
+3. A decision's id: highest existing `D-nn` + 1, two digits. A gate line has no id.
+4. A proceed gate: append one line at the end of "## Gates" (add that section at the end of the file if it is missing, as in tasks made before 0.2.8): `- <date-time with offset> <gate>: "<chosen label or the owner's words>"`. Then go to step 7.
+5. A decision: append at the end of "## Rulings", before "## Gates":
    ```
    ### D-nn (YYYY-MM-DD): <question>
    - Options: ...
    - Recommended: ...
-   - Answer (quoted): "<owner's exact words>"
+   - Answer (quoted): "<the chosen label, plus any text the owner typed>"
    ```
    For an allowed difference, also append one row to the "Expected changes" table with the same date and "approved by".
    For many new or changed files (a new project, a large addition): draft the rows from `git diff --name-status` (plus untracked files) with "approved by: pending", show them, and fill in "approved by" only after the owner's answer.
-5. Never edit an older entry. A change of mind is a new dated note under the old entry: `- YYYY-MM-DD amended: "<words>" (see D-mm)`.
-6. Read the file back and show the appended lines.
+6. Never edit an older entry or gate line. A change of mind is a new dated note under the old entry: `- YYYY-MM-DD amended: "<words>" (see D-mm)`.
+7. Read the file back and show the appended lines.

@@ -1,4 +1,4 @@
-# devproc: the general procedure as Claude Code config (design, 2026-12-03, version 0.2.7)
+# devproc: the general procedure as Claude Code config (design, 2026-12-03, version 0.2.8)
 
 Usage: `README.md`. The procedure it packages: `docs/PROCEDURE.md`.
 
@@ -44,6 +44,7 @@ Research: live docs at code.claude.com/docs/en/ (memory, skills, sub-agents, hoo
 | P16 tracker close | skill `/devproc:close` (draft only; posts on the owner's go) | on demand |
 | P5, P20 kit | skill `/devproc:start` (profile, mode, task folder `TASK.md` / `DECISIONS.md` / `run/`) | on demand |
 | Tracker link (since 0.2.6) | config `tracker` block (`kind`, `idField`, `idPattern`, `refFormat`, `commitSubject`, optional `readCommand` / `postCommand` as word lists) + `scripts/tracker.py` (check, ref, subject, read, post, verify); `/devproc:start` asks once, checks ids, reads the items back for the owner to confirm; `tracker.py post` scans the text first and the hook asks; `/devproc:verify` checks the Ticket line and commit subjects; Done stays the owner's | an undefined "ticket id" let an owner mistake a board ID for its Order; free-text ids in shell commands could inject |
+| P4, P13 owner questions (since 0.2.8) | rule `10-modes.md` (every question to the owner through the host's choice tool, one per prompt, the best clean and safe option first, a dismissed prompt is no answer) + skill `/devproc:decision` (prompt shape; two kinds: proceed gates, header `Proceed?`, one line under `## Gates` in `DECISIONS.md`; decisions, a `D-nn` entry quoting the chosen label); `start`, `baseline`, `present`, `close`, `mistake` and the push rule point to it | free-text questions at the end of a long message were missed or answered for several items at once |
 | P5 one task at a time (since 0.2.5) | `TASK.md` `Status:` line (open, parked with a reason, closed with date and SHA); `/devproc:start` refuses to replace an open task (close, park or cancel); `/devproc:close` writes the closed line; rule `10-modes.md`; `install.sh --upgrade` notes an open task | a start used to overwrite `CURRENT`, leaving the old task without a close |
 | P6, P7, P10, P19 | not packaged; text only in `docs/PROCEDURE.md` | task-specific tooling |
 
@@ -140,7 +141,9 @@ Nothing is written to `~/.claude/settings.json` or `~/.claude/rules/`. Outside t
 - A project that already has its own procedure keeps it: rule `00-precedence.md` says the project's own procedure wins over this base.
 - Inside git, only the top level of the main checkout can be a target; a linked worktree points to its main checkout.
 
-## 6. Test evidence (2026-12-03, versions 0.2.2 to 0.2.7)
+## 6. Test evidence (2026-12-03, versions 0.2.2 to 0.2.8)
+
+0.2.8 changes rule and skill text only (from field feedback F-18 and the owner's rulings): every owner question goes through the host's choice prompt, one at a time; the recommended option is the best one that is clean and safe; proceed gates are recorded as one line under `## Gates` in `DECISIONS.md`; a push is asked by the agent with its evidence, then the hook asks too. Code unchanged apart from the version. Results on 0.2.8: guard self-test 248/248, smoke 9/9, tracker test 65/65, a sandbox install; one fresh-context review of the text found 2 blockers (the presentation said to end the turn before the prompts; any message the owner wrote counted as an answer) and 4 should-fixes (open values a choice list cannot hold, gates a mandate covers, a loose "non-critical" exception, commit missing from the gates), all fixed.
 
 0.2.7 follows the answers of the board tool's maintainers: a built-in privacy check `board-node-id` (GitHub Projects node ids, which hold lowercase letters, so constants like `PVT_TIMEOUT_SECONDS` pass; allowed inside `gh api` calls, where they are addresses), `/devproc:close` re-reads each item before a post and stops if the read fails, and docs on where a close note goes on a board item (before its `Links:` line). Results on 0.2.7: guard self-test 248/248 (9 new), planted defects 101/101 (5 new), smoke 9/9, `--scan-history` and `--scan-worktree` on this repo clean, a sandbox install, status and uninstall. One fresh-context review: a read-only `gh api graphql` query carrying a node id was denied (now allowed in any `gh api` call), a constant named like an id matched, and an id right after an underscore was missed; all fixed. A planted defect then showed node ids in a `gh api` here-document were still denied while the same id in a field passed; the allowance now covers the whole `gh api` call. Tracker and installer code unchanged since 0.2.6 and 0.2.5.
 

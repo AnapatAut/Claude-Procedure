@@ -9,6 +9,7 @@ Baseline step. Arguments: `$ARGUMENTS`.
 Task folder: `.claude/devproc/tasks/<name in .claude/devproc/CURRENT>/`; evidence goes in its `run/`. No CURRENT file: ask the user to run `/devproc:start` first.
 
 **capture** (before any edit of the code it covers):
+0. When the capture is its own step, ask the proceed gate first (skill `/devproc:decision`): what will run, and where the output goes.
 1. Refuse if `run/baseline-<label>.out` already exists. A baseline is never replaced; use a new label.
 2. Run the command once with `set -euo pipefail`. Save stdout+stderr to `run/baseline-<label>.out`, and a header file `run/baseline-<label>.meta` with: date-time with offset, `git rev-parse HEAD`, `git status --porcelain | wc -l`, the exact command, the exit code.
 3. If the output has volatile parts (timestamps, ids, ordering of unordered sets), say so and propose a mask. To measure noise, run the command once more into a scratch file and diff it against the baseline.
