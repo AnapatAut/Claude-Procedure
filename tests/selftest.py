@@ -278,6 +278,8 @@ def privacy_cases(tmp, remote, me):
     r2 = repo(config={"privacyAllow": [{"check": "email", "paths": ["<author>", "<committer>"],
                                         "reason": "the owner's public identity"}]})
     sh("git", "config", "user.email", EMAIL, cwd=r2)
+    write(os.path.join(r2, ".claude", "devproc", "CURRENT"), "t1\n")  # an open task: this case is about the identity
+    write(os.path.join(r2, ".claude", "devproc", "tasks", "t1", "TASK.md"), "# Task: t\n- Status: open\n")
     cases.append(("real identity allowed once by the owner", dict(bash("git commit --allow-empty -m x", r2), _env=ri), N, None))
     up = os.path.join(tmp, "up.git")
     sh("git", "init", "-q", "--bare", up)
@@ -455,6 +457,43 @@ def privacy_cases(tmp, remote, me):
             ("mcp github issue_read", "mcp__github__issue_read", {"q": EMAIL}, N, None),
             ("mcp github read", "mcp__github__get_issue", {"q": EMAIL}, N, None)):
         cases.append((label, {"tool_name": tool, "tool_input": tin, "cwd": w}, want, must))
+
+    # one task at a time: a commit in a devproc folder with no open task asks; edits are not gated
+    def task_repo(current=None, status=None, raw=None):
+        d = repo(config={"commands": {}})
+        if current is not None:
+            write(os.path.join(d, ".claude", "devproc", "CURRENT"), current)
+            if status is not None and current.strip():
+                line = raw if raw is not None else ("- Status: %s\n" % status if status else "")
+                write(os.path.join(d, ".claude", "devproc", "tasks", current.strip(), "TASK.md"), "# Task: t\n" + line)
+        return d
+    for label, d, cmd, want, must in (
+            ("no task: commit asks", task_repo(), "git commit -m ok", A, "no open task"),
+            ("no task: empty CURRENT asks", task_repo(""), "git commit -m ok", A, "no open task"),
+            ("no task: CURRENT without TASK.md asks", task_repo("t1\n"), "git commit -m ok", A, "no open task"),
+            ("no task: parked task asks", task_repo("t1\n", "parked 2026-12-04: x"), "git commit -m ok", A,
+             "no open task"),
+            ("no task: closed task asks", task_repo("t1\n", "closed 2026-12-04T10:00:00+07:00 at abc"),
+             "git commit -m ok", A, "no open task"),
+            ("open task: commit passes", task_repo("t1\n", "open"), "git commit -m ok", N, None),
+            ("task before 0.2.5 counts as open", task_repo("t1\n", ""), "git commit -m ok", N, None),
+            ("no task: a leak still denies", task_repo(), "git commit -m 'for %s'" % PRIV, D, "[private-name]"),
+            ("open task written \"Open\" passes", task_repo("t1\n", "Open"), "git commit -m ok", N, None),
+            ("closed task with extra spaces asks", task_repo("t1\n", "x", raw="-   Status: closed 2026-12-04\n"),
+             "git commit -m ok", A, "no open task"),
+            ("bold closed Status asks", task_repo("t1\n", "x", raw="- **Status:** closed 2026-12-04\n"),
+             "git commit -m ok", A, "no open task"),
+            ("CURRENT outside tasks/ asks", task_repo("../t1\n", "open"), "git commit -m ok", A, "no open task"),
+            ("no task: tag is not gated", task_repo(), "git tag v1", N, None),
+            ("no devproc: commit passes", repo(), "git commit -m ok", N, None)):
+        cases.append(("hook: " + label, bash(cmd, d), want, must))
+    # a linked worktree: devproc lives in its main checkout
+    for label, main, want, must in (
+            ("worktree, main has no task: commit asks", task_repo(), A, "no open task"),
+            ("worktree, main has an open task: commit passes", task_repo("t1\n", "open"), N, None)):
+        wt = main + "-wt"
+        sh("git", "worktree", "add", "-q", "-b", os.path.basename(wt), wt, cwd=main)
+        cases.append(("hook: " + label, bash("git commit -m ok", wt), want, must))
     return cases
 
 

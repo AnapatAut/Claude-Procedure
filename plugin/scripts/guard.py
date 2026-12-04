@@ -46,7 +46,7 @@ import socket
 import subprocess
 import sys
 
-VERSION = "0.2.12"
+VERSION = "0.2.13"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -1421,6 +1421,43 @@ def privacy_deny(what, hits, note):
             % (what, len(hits), note, fmt_hits(hits), ALLOW_HINT, (" " + IDENTITY_HINT) if ident_hit else ""))
 
 
+NO_TASK_ASK = ("devproc (work in a task): this commit is in a devproc folder with no open task "
+               "(.claude/devproc/CURRENT names none, or its TASK.md is not open), so its decisions, baseline and "
+               "evidence are not recorded. Open one with /devproc:start, or resume a parked one, before committing.")
+
+
+# TASK.md's "- Status: open|parked ...|closed ..." line; also written "Status:", "-   Status:", "**Status:**"
+TASK_STATUS = re.compile(r"(?im)^[ \t]*(?:[-*][ \t]*)?\**status(?::\**|\**[ \t]*:)[ \t]*\**[ \t]*([a-z]+)")
+
+
+def no_open_task(repo):
+    """True when the repo's top level (or its main checkout) has devproc and no open task: CURRENT missing
+    or empty, its TASK.md missing, or its Status line not open. A TASK.md without a Status line (made
+    before 0.2.5) counts as open. A CURRENT that is not a plain folder name counts as none. False when the
+    folder has no devproc."""
+    r = git(repo, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
+    lines = r.stdout.decode(errors="replace").splitlines() if r.returncode == 0 else []
+    if len(lines) != 2:
+        return False
+    roots = [lines[0], os.path.dirname(lines[1])]  # the top level, then a linked worktree's main checkout
+    for root in roots:
+        dp = os.path.join(root, ".claude", "devproc")
+        if not os.path.isfile(os.path.join(dp, "config.json")):
+            continue
+        try:
+            with open(os.path.join(dp, "CURRENT"), encoding="utf-8", errors="replace") as f:
+                name = f.read().strip()
+            if not name or "/" in name or "\\" in name or name in (".", ".."):
+                return True
+            with open(os.path.join(dp, "tasks", name, "TASK.md"), encoding="utf-8", errors="replace") as f:
+                task = f.read()
+        except (OSError, ValueError):
+            return True
+        m = TASK_STATUS.search(task)
+        return m is not None and m.group(1).lower() != "open"
+    return False
+
+
 def outward(cmd, cwd):
     """(deny reasons, ask reasons) for git commit/tag/merge/notes and gh calls in a Bash command."""
     deny, ask = [], []
@@ -1445,6 +1482,8 @@ def outward(cmd, cwd):
             if r is None:
                 continue
             (hits, note, what), publishes = r, False
+            if kind == "commit" and NO_TASK_ASK not in ask and no_open_task(d):
+                ask.append(NO_TASK_ASK)
         if publishes == "nohead":
             deny.append("devproc (P17): `gh pr create` without --head may push the current branch itself, "
                         "outside the git push gate and its scan. Push the branch first (git push -u origin "

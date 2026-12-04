@@ -116,7 +116,9 @@ Direct push to the default branch stays the default flow: devproc gates and scan
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-04, version 0.2.12)
+## Test evidence (2026-12-04, version 0.2.13)
+
+0.2.13 asks on a `git commit` in a devproc folder with no open task (edits are not gated). On 0.2.13: guard self-test 307/307, guard mutants 129/129, smoke 9/9, tracker test 65/65, `tests/e2e-parallel.py` 0 failures (167 s), the serial `tests/installer-e2e.sh` 451/451, the kill sweep 0 failures. Details in DESIGN.md section 6.
 
 0.2.12 asks on every gh command it does not know as read-only and on every forge MCP tool that is not a read; a merge or branch change on GitHub asks as a push; `gh pr create` without `--head` is refused; close comments and `--head` names are scanned. The hook fails closed (`"onFailure": "block"`). Tested live: a hook "ask" still prompts in `bypassPermissions` mode, and `/reload-plugins` loads an install or upgrade into a running session. On 0.2.12: guard self-test 291/291, guard mutants 119/119, smoke 9/9, tracker test 65/65, `tests/e2e-parallel.py` 0 failures (166 s), the serial `tests/installer-e2e.sh` 451/451 (1027 s), the kill sweep 0 failures. Details in DESIGN.md section 6.
 

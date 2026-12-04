@@ -25,6 +25,8 @@ What the hook does:
 - Before a **local** push, it scans the commits not yet on the target remote; a leak-pattern hit means **deny**.
 - If it cannot pin the push to a local repo (ssh, `GIT_DIR`, `--git-dir`, quoted text), it **asks** and says the scan was **not** run.
 - **Ask** on DB writes and migration commands.
+- **Ask** on every `gh` command it does not know as read-only, and on every GitHub or GitLab MCP tool that is not a read; a merge or branch change on GitHub asks as a push; `gh pr create` without `--head` is **denied** (since 0.2.12).
+- **Ask** on a `git commit` in a devproc folder with no open task (`.claude/devproc/CURRENT`), since its decisions and evidence would not be recorded; edits are not gated (since 0.2.13).
 - **Privacy:** it scans what a command records or sends before it runs, and a hit means **deny**:
   - `git commit`: staged lines, file names, the message (`-m`, `-F`, `--trailer`, here-documents and here-strings), the author (also one set with `GIT_AUTHOR_EMAIL=` or `-c user.email=`);
   - `git tag`, `git merge -m`, `git notes add`, `git commit-tree`, git aliases for them, also inside `if`, `{ }` or after `sudo`, `nice` and the like;
@@ -159,12 +161,12 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
 ## Tests
 
 ```bash
-python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 291 cases, exit 0
+python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 307 cases, exit 0
 python3 -I tests/selftest.py tests/mutant_noop.py      # must exit 1
 python3 -I tests/tracker-test.py plugin/scripts/tracker.py  # tracker link: ids, refs, commands, Ticket line, commit subjects
 python3 -I tests/tracker-mutants.py                    # 33 planted defects in tracker.py, each must turn its test red
 python3 -I tests/smoke.py plugin/scripts/guard.py      # the installer's few cases, under a second (exit 1 on tests/mutant_noop.py)
-python3 -I tests/guard-mutants.py                      # 119 planted defects in the privacy, gh and tracker-post checks, each must turn the self-test red
+python3 -I tests/guard-mutants.py                      # 129 planted defects in the privacy, gh, task and tracker-post checks, each must turn the self-test red
 python3 -I tests/e2e-parallel.py                       # the e2e below as 53 independent units, one per CPU, real CLI (about 3 min on 8 CPUs)
 tests/installer-e2e.sh                                 # the same checks in one serial run: sandbox CLAUDE_CONFIG_DIR + throwaway dirs, 451 checks (about 18 min; before a release; needs the v0.2.0 tag, or OLD_SRC)
 tests/installer-killsweep.sh                           # SIGKILL before every step of install, upgrade, uninstall: 190 checks
