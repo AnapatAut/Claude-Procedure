@@ -106,12 +106,21 @@ MUTANTS = [
     ("Status read case-sensitively", 'm.group(1).lower() != "open"', 'm.group(1) != "open"'),
     ("strict Status pattern", 'TASK_STATUS = re.compile(r"(?im)^[ \\t]*(?:[-*][ \\t]*)?\\**status(?::\\**|\\**[ \\t]*:)[ \\t]*\\**[ \\t]*([a-z]+)")',
      'TASK_STATUS = re.compile(r"(?m)^- Status:\\s*(\\S+)")'),
-    ("CURRENT path not checked", 'if not name or "/" in name or "\\\\" in name or name in (".", ".."):', "if not name:"),
+    ("CURRENT path not checked", 'if not name or "/" in name or "\\\\" in name or name in (".", ".."):\n                return True',
+     "if not name:\n                return True"),
     ("missing TASK.md counts as open", "        except (OSError, ValueError):\n            return True",
      "        except (OSError, ValueError):\n            return False"),
-    ("folder without devproc asks", '        if not os.path.isfile(os.path.join(dp, "config.json")):\n            continue',
-     '        if not os.path.isfile(os.path.join(dp, "config.json")):\n            return True'),
+    ("folder without devproc asks", '            continue\n        try:\n            with open(os.path.join(dp, "CURRENT")',
+     '            return True\n        try:\n            with open(os.path.join(dp, "CURRENT")'),
     ("worktree's main checkout not read", "roots = [lines[0], os.path.dirname(lines[1])]", "roots = [lines[0]]"),
+    ("mandate ignores the checkout", 'return branch if h.returncode == 0 and h.stdout.decode(errors="replace").strip() == branch else None',
+     "return branch"),
+    ("mandate ignores its task", 'm.get("task") != name or ', ""),
+    ("mandate ignores its branch", ' or m.get("branch") != branch', ""),
+    ("mandate allows a default branch", 'or branch in MANDATE_REFUSED_BRANCHES ', ""),
+    ("closed task keeps the mandate", 'MANDATE_REFUSED_BRANCHES or (st is not None and st.group(1).lower() != "open")):', "MANDATE_REFUSED_BRANCHES):"),
+    ("mandate writes not refused", "    guarded = mandate_write(tool, tin, cwd)", "    guarded = None"),
+    ("write tools on the mandate allowed", 'if os.path.basename(full).startswith("UNATTENDED") and', "if False and"),
     ("tag gated too",'if kind == "commit" and NO_TASK_ASK', 'if kind in ("commit", "tag") and NO_TASK_ASK'),
     ("scan-text always clean", '        return sc.lines("", label, text), "text scanned" + sc.note()', '        return [], "text scanned"'),
     ("matched text echoed", '                    out.append(name)\n                    break', '                    out.append(name + " " + m.group(0))\n                    break'),
@@ -155,6 +164,41 @@ MUTANTS = [
     ("graphql file mutation missed", "                    fields.append(body)\n", "\n"),
     ("flock not a wrapper", '            "flock", "setsid", "unbuffer", "chronic"}', '            "setsid", "unbuffer", "chronic"}'),
     ("wrapper then text command", "        if k > i and b in TEXT_CMDS:\n            return None", "        if False:\n            return None"),
+    ("stale mandate kept between calls", "        if dp:\n            burn_stale_mandate(dp)\n", "        if False:\n            burn_stale_mandate(dp)\n"),
+    ("closed task's mandate not stale", '            or (st is not None and st.group(1).lower() != "open"))\n', "            )\n"),
+    ("another task's mandate not stale", "    return (not isinstance(m, dict) or not name or m.get(\"task\") != name\n", "    return (not isinstance(m, dict) or not name\n"),
+    ("any mandate burned", "    if mandate_stale(dp):\n", "    if True:\n"),
+    ("mandate repo not pinned", "        if not m.get(\"repo\") or m.get(\"repo\") != os.path.realpath(lines[1]):\n            return None\n", ""),
+    ("deploy branch mandate accepted", "MANDATE_REFUSED_BRANCHES = (\"main\", \"master\", \"develop\",", "MANDATE_REFUSED_BRANCHES = (\"main\", \"master\", \"x-develop\","),
+    ('push leak not scanned', '        if hits:\n            return ("deny", "devproc (P8): push blocked. leak scan', '        if False:\n            return ("deny", "devproc (P8): push blocked. leak scan'),
+    ('pr takes any option', '        elif a == "--draft":\n', '        elif True:\n'),
+    ('push takes arguments', '        if args:\n            return ("ask", head + "`devproc-unattended push` takes', '        if False:\n            return ("ask", head + "`devproc-unattended push` takes'),
+    ('dedicated command need not be alone', '    if (len(runs) != 1 or len(segs) != 1 or k != 0\n            or not (word', '    if (False\n            or not (word'),
+    ('any path to the command accepted', '("/" in word and os.path.realpath(os.path.join(cwd, word)) == OWN_SWITCH)', '("/" in word)'),
+    ('any switch on PATH', '    if word == "devproc-unattended" and found and os.path.realpath(found) != OWN_SWITCH:', '    if False:'),
+    ('dedicated command needs no mandate', '    if not branch:\n        return ("ask", head + "no valid', '    if False:\n        return ("ask", head + "no valid'),
+    ('only the first push URL checked', '.split() != [m.get("pushurl")]:', '.split()[:1] != [m.get("pushurl")]:'),
+    ('the switch allowed from bash', '            if seg is None or switch_sub(seg, k) not in MANDATE_AGENT_SUBS:\n', '            if False:\n'),
+    ('on and off allowed to the agent', 'MANDATE_AGENT_SUBS = ("status", "push", "pr")', 'MANDATE_AGENT_SUBS = ("status", "push", "pr", "on", "off")'),
+    ('status refused too', 'MANDATE_AGENT_SUBS = ("status", "push", "pr")', 'MANDATE_AGENT_SUBS = ("push", "pr")'),
+    ('backquotes and $( ) not followed', '    for inner in re.findall(r"`([^`]*)`", unq) + re.findall(r"\\$\\(([^()]*)\\)", unq):', '    for inner in []:'),
+    ('single-quoted text read as commands', '    unq = re.sub(r"\'[^\']*\'", "\'\'", stripped)', '    unq = stripped'),
+    ('heredoc bodies read as commands', '    stripped, _ = split_heredocs(cmd, cwd)\n    out = []', '    stripped = cmd\n    out = []'),
+    ('shell -c not followed', '            elif b in SHELLS and shell_script(seg, k) is not None:', '            elif False:'),
+    ('a redirect onto it allowed', '                if redirect or not (first in MANDATE_READERS', '                if not (first in MANDATE_READERS'),
+    ('any command may name it', '                if redirect or not (first in MANDATE_READERS or sub in MANDATE_GIT_READS):', '                if redirect:'),
+    ('git reads may not name it', 'or sub in MANDATE_GIT_READS):', 'or False):'),
+    ('worktree walk-up not followed', '            if m:\n                dp = os.path.join(os.path.realpath(os.path.join(d, m.group(1)))', '            if False:\n                dp = os.path.join(os.path.realpath(os.path.join(d, m.group(1)))'),
+    ('dedicated push passes without an ask', '        return ("ask", head + "push the branch %s to %s', '        return None\n        return ("ask", head + "push the branch %s to %s'),
+    ('dedicated pr passes without an ask', '    return ("ask", head + "open the pull request of %s on %s.', '    return None\n    return ("ask", head + "open the pull request of %s on %s.'),
+    ('push --dry-run asks', '        if dry:\n            return None\n        return ("ask", head + "push the branch', '        if False:\n            return None\n        return ("ask", head + "push the branch'),
+    ('pr --dry-run asks', '    if dry:\n        return None\n    return ("ask", head + "open the pull request', '    if False:\n        return None\n    return ("ask", head + "open the pull request'),
+    ('text fed to a shell not checked', '    if FED_TO_SHELL.search(cmd) and SWITCH_TEXT.search(cmd):\n        return [(None, None)]', '    if False:\n        return [(None, None)]'),
+    ('shell script argument not checked', '            elif b in WRAPPERS or b in SHELLS or re.match(r"^python[0-9.]*$", b):', '            elif b in WRAPPERS or re.match(r"^python[0-9.]*$", b):'),
+    ('script named through $( ) not checked', '(interp and any(p in t for p in MANDATE_PROGS))', 'False'),
+    ('git writes may name the mandate', 'MANDATE_GIT_READS = {"grep", "log", "show", "diff", "status", "blame", "ls-files"}', 'MANDATE_GIT_READS = {"grep", "log", "show", "diff", "status", "blame", "ls-files", "stash", "add"}'),
+    ('pr text not scanned', '    if pdeny:\n        return ("deny", "\\n".join(pdeny))\n    if dry:', '    if False:\n        return ("deny", "\\n".join(pdeny))\n    if dry:'),
+    ('wrappers not skipped', '            elif b in WRAPPERS or b in SHELLS or re.match(r"^python[0-9.]*$", b):', '            elif b in SHELLS or re.match(r"^python[0-9.]*$", b):'),
 ]
 
 
@@ -169,8 +213,10 @@ def main():
                 print("BAD  %-40s the change does not apply (found %d times)" % (label, src.count(old)))
                 continue
             d = os.path.join(tmp, "m%d" % i)
-            os.makedirs(d)
-            g = os.path.join(d, "guard.py")
+            os.makedirs(os.path.join(d, "scripts"))
+            # the plugin's bin/ beside the copy, as in the plugin: the unattended cases need its devproc-unattended
+            os.symlink(os.path.join(os.path.dirname(GUARD), "..", "bin"), os.path.join(d, "bin"))
+            g = os.path.join(d, "scripts", "guard.py")
             with open(g, "w") as f:
                 f.write(src.replace(old, new))
             r = subprocess.run([sys.executable, "-I", SELFTEST, g], capture_output=True, text=True, timeout=600)

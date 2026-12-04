@@ -17,6 +17,8 @@ Requirements: `python3` 3.8 or later, `git`, and the Claude Code CLI. Tested on 
 | Mistakes ledger | `<dir>/.claude/devproc/MISTAKES.md` | rules, ledger, recurrence ladder |
 | Plugin `devproc@devproc-<id>` (local scope) | read-only snapshot `<dir>/.claude/devproc/dist/<version>/`, enabled in `<dir>/.claude/settings.local.json` | hook + skills + reviewer agent, for this directory only. Sessions load this snapshot, never the clone |
 | Hook (PreToolUse) | plugin | see below |
+| Hook (PostToolUse on AskUserQuestion) | plugin | reads the owner's real answer to `/devproc:start`'s `Mode` question; "Unattended (devproc)" writes the mandate (since 0.2.14) |
+| Command `devproc-unattended on\|off\|status\|push\|pr` | plugin `bin/` | the owner's switch for unattended mode, typed with `!`; the agent may run `status`, and `push` and `pr` under a valid mandate |
 | Skills | plugin | `/devproc:start`, `baseline`, `verify`, `decision`, `mistake`, `present`, `close`, `feedback` |
 | Agent | plugin | `devproc-reviewer`: fresh-context review, read-only by instruction (it has Bash) |
 
@@ -27,6 +29,7 @@ What the hook does:
 - **Ask** on DB writes and migration commands.
 - **Ask** on every `gh` command it does not know as read-only, and on every GitHub or GitLab MCP tool that is not a read; a merge or branch change on GitHub asks as a push; `gh pr create` without `--head` is **denied** (since 0.2.12).
 - **Ask** on a `git commit` in a devproc folder with no open task (`.claude/devproc/CURRENT`), since its decisions and evidence would not be recorded; edits are not gated (since 0.2.13).
+- **Unattended mode** (since 0.2.14): the agent runs the whole task without asking for each step, commits included, on the task's one branch; the push and the pull request still **ask** the owner once each. `devproc-unattended push` (after a clean leak scan) and `devproc-unattended pr --title T --body-file F` (text scanned clean) build the exact commands, `git push --no-follow-tags --recurse-submodules=no <origin's recorded push URL> HEAD:refs/heads/<task branch>` and `gh pr create --repo <origin's recorded GitHub repo> --head <task branch> ...`, run git and gh without `GIT_*`, `GH_REPO` or `GH_HOST`, and refuse when git's config or hooks changed since switch-on or a remote is configured under a URL; the hook's ask names the branch and the URL or repo. `--dry-run` only prints the command and needs no ask. The mandate (`.claude/devproc/UNATTENDED`) is valid while it names the task in `CURRENT`, that task is open, the checkout is on its branch (the task folder's name without the date; never `main`, `master` or a deploy-like name such as `develop`, `gh-pages`, `release`), and the repo and origin's one push URL are the recorded ones. The agent may not write, move or remove the mandate or run `devproc-unattended on|off`: **deny**.
 - **Privacy:** it scans what a command records or sends before it runs, and a hit means **deny**:
   - `git commit`: staged lines, file names, the message (`-m`, `-F`, `--trailer`, here-documents and here-strings), the author (also one set with `GIT_AUTHOR_EMAIL=` or `-c user.email=`);
   - `git tag`, `git merge -m`, `git notes add`, `git commit-tree`, git aliases for them, also inside `if`, `{ }` or after `sudo`, `nice` and the like;
@@ -138,7 +141,7 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
   - directories devproc created and left empty.
 
   It lists every file it keeps, and keeps the exclude lines for kept task data so evidence is not committed by accident.
-- The hook script is stdlib Python. It reads the event on stdin and git state, writes nothing, and never answers "allow". On an internal error it asks (if the command looks like a push or DB command) or stays silent.
+- The hook script is stdlib Python. It reads the event on stdin and git state and never answers "allow". The only file it changes: it deletes a stale unattended mandate (its task closed, parked or no longer current). On an internal error it asks (if the command looks like a push or DB command) or stays silent.
 - Keep the devproc folder writable only by you: installs and upgrades copy the plugin from it.
 
 ## Limits
@@ -156,17 +159,19 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
   - An email or UUID a project has to publish needs a `privacyAllow` entry.
   - `--scan-history` checks every commit; `--scan-unpushed` checks only what a push would send.
 - **Permission modes:** an "ask" still prompts in every interactive mode, `bypassPermissions` included (tested with Claude Code 2.1.336). In `dontAsk` mode and headless `claude -p` there is no one to ask, so an "ask" becomes a refusal. A "deny" blocks in every mode. A command you type yourself with `!` is not checked: hooks do not fire on it.
-- **Hook failure blocks:** the hook has `"onFailure": "block"`. By the Claude Code docs (2.1.295 or later), a guard that times out (150 s), cannot start or prints bad JSON then blocks the command instead of letting it run. Tested: `claude plugin validate` accepts the field and rejects other values; a missing guard script makes `python3` exit 2, which Claude Code treats as a block even without the field. Not tested: a live timeout, and Claude Code before 2.1.336 (an older version may refuse the field). If `python3` is missing or broken, every Bash and MCP call is blocked until it is fixed. A bug inside the guard asks on the commands it guards (git, gh, push, DB) and lets others run. A session still running on a snapshot that an uninstall or a second upgrade removed cannot start the guard either, so every Bash and MCP call in it is blocked until `/reload-plugins` or a new session.
+- **Unattended mode never pushes without the owner's go.** The agent runs as the same user with a full shell, so nothing local can stop it from steering git another way (three review rounds kept finding config, shell and hook tricks): the owner's go on the push and the pull request is the limit. A no-ask push needs a limit the agent cannot change, on the forge (a token for one repo, branch rules on main); that is a later item. The guard's refusal of the agent's own `on|off` and of writes to the mandate is a tripwire: a script file, an alias, a run-time-built name (`$p.py on`) or a glob (`rm UNATT*`) is not seen. There is no expiry: the mandate ends with `! devproc-unattended off`, or when the task is closed or parked or `CURRENT` names another task; then the next hook call deletes it, so setting the task back to open does not bring it back. A checkout on another branch only pauses it. A change made outside Claude Code and undone before the next tool call is not seen. Claude Code's own permission mode still decides about other tools, so a run without its prompts needs `auto` mode (or allow rules), never `bypassPermissions`; that permission mode is a session setting and stays after the task. The owner still reviews the pull request and merges.
+- **Hook failure blocks:** the hook has `"onFailure": "block"`. By the Claude Code docs (2.1.295 or later), a guard that times out (150 s), cannot start or prints bad JSON then blocks the command instead of letting it run. Tested: `claude plugin validate` accepts the field and rejects other values; a missing guard script makes `python3` exit 2, which Claude Code treats as a block even without the field. Not tested: a live timeout, and Claude Code before 2.1.336 (an older version may refuse the field). If `python3` is missing or broken, every Bash, MCP, Write and Edit call is blocked until it is fixed. A bug inside the guard asks on the commands it guards (git, gh, push, DB) and lets others run. A session still running on a snapshot that an uninstall or a second upgrade removed cannot start the guard either, so every Bash, MCP, Write and Edit call in it is blocked until `/reload-plugins` or a new session.
 
 ## Tests
 
 ```bash
-python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 307 cases, exit 0
+python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 393 cases, exit 0
 python3 -I tests/selftest.py tests/mutant_noop.py      # must exit 1
 python3 -I tests/tracker-test.py plugin/scripts/tracker.py  # tracker link: ids, refs, commands, Ticket line, commit subjects
+python3 -I tests/unattended-test.py                    # unattended mode: the switch, its answer hook, push and pr: 36 cases (--mutants: 25 planted defects, each must turn it red)
 python3 -I tests/tracker-mutants.py                    # 33 planted defects in tracker.py, each must turn its test red
 python3 -I tests/smoke.py plugin/scripts/guard.py      # the installer's few cases, under a second (exit 1 on tests/mutant_noop.py)
-python3 -I tests/guard-mutants.py                      # 129 planted defects in the privacy, gh, task and tracker-post checks, each must turn the self-test red
+python3 -I tests/guard-mutants.py                      # 171 planted defects in the privacy, gh, task, tracker-post and unattended checks, each must turn the self-test red
 python3 -I tests/e2e-parallel.py                       # the e2e below as 53 independent units, one per CPU, real CLI (about 3 min on 8 CPUs)
 tests/installer-e2e.sh                                 # the same checks in one serial run: sandbox CLAUDE_CONFIG_DIR + throwaway dirs, 451 checks (about 18 min; before a release; needs the v0.2.0 tag, or OLD_SRC)
 tests/installer-killsweep.sh                           # SIGKILL before every step of install, upgrade, uninstall: 190 checks

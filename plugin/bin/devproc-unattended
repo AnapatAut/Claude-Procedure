@@ -1,0 +1,4 @@
+#!/bin/sh
+# devproc unattended mode, the owner's switch: devproc-unattended on | off | status
+# Type it yourself with ! in Claude Code; the devproc guard refuses it from the agent (except status).
+exec python3 -I "$(dirname "$(readlink -f "$0")")/../scripts/unattended.py" "$@"

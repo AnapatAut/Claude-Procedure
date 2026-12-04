@@ -13,8 +13,10 @@ Nothing outside the temp dir is touched; no network.
 import json
 import os
 import pwd
+import re
 import subprocess
 import sys
+import shutil
 import tempfile
 
 GUARD = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else None
@@ -487,6 +489,221 @@ def privacy_cases(tmp, remote, me):
             ("no task: tag is not gated", task_repo(), "git tag v1", N, None),
             ("no devproc: commit passes", repo(), "git commit -m ok", N, None)):
         cases.append(("hook: " + label, bash(cmd, d), want, must))
+    # unattended mode: the owner's mandate lets the task branch be pushed to origin and its PR opened, nothing more
+    def mandate_repo(task="2026-12-04-item-9-x", status="open", mandate="auto", on_branch=True, leak=False,
+                     pin=False, locked=False):
+        d = task_repo(task + "\n", status)
+        branch = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", task)
+        sh("git", "switch", "-q", "-c", branch, cwd=d)
+        commit(d, "w.txt", ("by %s\n" % PRIV) if leak else "work\n", msg="work (item 9)")
+        common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=d,
+                                capture_output=True, text=True, env=ENV).stdout.strip()
+        url = subprocess.run(["git", "remote", "get-url", "--push", "origin"], cwd=d, capture_output=True,
+                             text=True, env=ENV).stdout.strip()
+        if mandate == "auto":  # as unattended.py writes it: this repo's git common dir and origin's push URL
+            mandate = {"task": task, "branch": branch, "by": "test", "at": "2026-12-04T10:00:00+07:00"}
+            pin = True
+        if pin and mandate is not None:
+            mandate = dict(mandate, repo=os.path.realpath(common), pushurl=url)
+        if mandate is not None:
+            write(os.path.join(d, ".claude", "devproc", "UNATTENDED"), json.dumps(mandate))
+        if not on_branch:
+            sh("git", "switch", "-q", "-c", "elsewhere", cwd=d)
+        if locked:  # the stale-mandate burn cannot delete it: the guard's own checks must still hold
+            os.chmod(os.path.join(d, ".claude", "devproc"), 0o555)
+        return d
+    mr = mandate_repo()
+    write(os.path.join(mr, "body.md"), "Work for item 9.\n")
+    write(os.path.join(mr, "leak.md"), "Done by %s.\n" % PRIV)
+    # the plugin's own bin/ beside the guard under test: its devproc-unattended is the one on PATH
+    sw_env = dict(ENV, PATH=os.path.realpath(os.path.join(os.path.dirname(GUARD), "..", "bin")) + os.pathsep
+                  + ENV.get("PATH", ""))
+
+    def sw(cmd, d):
+        return dict(bash(cmd, d), _env=sw_env)
+    fakebin = os.path.join(tmp, "fakebin")  # an agent-written devproc-unattended earlier on PATH
+    write(os.path.join(fakebin, "devproc-unattended"), "#!/bin/sh\nexit 0\n")
+    os.chmod(os.path.join(fakebin, "devproc-unattended"), 0o755)
+    for label, ev, want, must in (
+            # D-09: a raw push or pull request asks even under a mandate; the dedicated commands do not
+            ("raw push -u origin task branch asks", bash("git push -u origin item-9-x", mr), A, "explicit go"),
+            ("raw push origin HEAD asks", bash("git push origin HEAD", mr), A, "explicit go"),
+            ("raw push --force asks", bash("git push --force origin item-9-x", mr), A, "explicit go"),
+            ("raw pr create --head task branch asks", bash("gh pr create --head item-9-x -t t -b body", mr), A,
+             "publishes"),
+            ("raw pr merge asks", bash("gh pr merge 5 --merge", mr), A, "same as a push"),
+            # D-10: the push and the pull request ask once, saying what goes where; --dry-run only prints
+            ("devproc-unattended push asks, naming the target", sw("devproc-unattended push", mr), A, "push the branch item-9-x"),
+            ("devproc-unattended push --dry-run", sw("devproc-unattended push --dry-run", mr), N, None),
+            ("devproc-unattended pr asks", sw("devproc-unattended pr --title 'Item 9' --body-file body.md", mr), A,
+             "open the pull request of item-9-x"),
+            ("pr --draft --base asks", sw("devproc-unattended pr --title t --body-file body.md --base main --draft",
+                                          mr), A, "open the pull request of item-9-x"),
+            ("pr --dry-run passes", sw("devproc-unattended pr --title t --body-file body.md --dry-run", mr), N, None),
+            ("pr with a leak in the body file: deny", sw("devproc-unattended pr --title t --body-file leak.md", mr),
+             D, "[private-name]"),
+            ("pr with a leak in the title: deny", sw("devproc-unattended pr --title 'by %s' --body-file body.md"
+                                                    % PRIV, mr), D, "[private-name]"),
+            ("pr with another option asks", sw("devproc-unattended pr --title t --body-file body.md --repo x/y", mr),
+             A, "takes --title"),
+            ("push with arguments asks", sw("devproc-unattended push origin main", mr), A, "no arguments"),
+            ("push with a variable prefix asks", sw("GIT_DIR=x devproc-unattended push", mr), A, "alone"),
+            ("push by path asks", sw("./plugin/bin/devproc-unattended push", mr), A, "alone"),
+            ("push after cd asks", sw("cd sub && devproc-unattended push", mr), A, "alone"),
+            ("push plus a raw push asks", sw("devproc-unattended push && git push origin main", mr), A, "alone"),
+            ("push via env asks", sw("env devproc-unattended push", mr), A, "alone"),
+            ("not on the hook's PATH (plugin bin/ comes after it): the push ask", bash("devproc-unattended push", mr),
+             A, "push the branch item-9-x"),
+            ("by this plugin's absolute path: the push ask", bash(os.path.realpath(os.path.join(
+                os.path.dirname(GUARD), "..", "bin", "devproc-unattended")) + " push", mr), A, "push the branch item-9-x"),
+            ("another devproc-unattended first on PATH asks", dict(bash("devproc-unattended push", mr),
+             _env=dict(ENV, PATH=fakebin + os.pathsep + ENV.get("PATH", "")), ), A, "comes first on PATH"),
+            ("push with a leak: deny", sw("devproc-unattended push", mandate_repo(leak=True)), D, "[private-name]"),
+            ("push without a mandate asks", sw("devproc-unattended push", mandate_repo(mandate=None)), A,
+             "no valid unattended mandate"),
+            ("push, task closed, asks", sw("devproc-unattended push", mandate_repo(
+                status="closed 2026-12-04T10:00:00+07:00 at abc")), A, "no valid unattended mandate"),
+            ("push off the task branch asks", sw("devproc-unattended push", mandate_repo(on_branch=False)), A,
+             "no valid unattended mandate"),
+            ("push, mandate of another task, asks", sw("devproc-unattended push", mandate_repo(
+                mandate={"task": "2026-12-04-other", "branch": "item-9-x"})), A, "no valid unattended mandate"),
+            ("push, another task, not deletable, asks", sw("devproc-unattended push", mandate_repo(
+                mandate={"task": "2026-12-04-other", "branch": "item-9-x"}, pin=True, locked=True)), A,
+             "no valid unattended mandate"),
+            ("push, task closed, not deletable, asks", sw("devproc-unattended push", mandate_repo(
+                status="closed 2026-12-04T10:00:00+07:00 at abc", pin=True, locked=True)), A,
+             "no valid unattended mandate"),
+            ("push, mandate naming another branch, asks", sw("devproc-unattended push", mandate_repo(
+                mandate={"task": "2026-12-04-item-9-x", "branch": "main"}, pin=True)), A, "no valid unattended mandate"),
+            ("push, a deploy branch name, asks", sw("devproc-unattended push", mandate_repo(task="2026-12-04-develop")),
+             A, "no valid unattended mandate"),
+            ("push, a task named main, asks", sw("devproc-unattended push", mandate_repo(task="2026-12-04-main")), A,
+             "no valid unattended mandate"),
+            ("push, mandate without repo and URL, asks", sw("devproc-unattended push", mandate_repo(
+                mandate={"task": "2026-12-04-item-9-x", "branch": "item-9-x"})), A, "no valid unattended mandate"),
+            # only the owner switches it on or off
+            ("the agent runs the switch: deny", bash("devproc-unattended on", mr), D, "only the owner"),
+            ("the agent switches off: deny", bash("devproc-unattended off", mr), D, "only the owner"),
+            ("the agent feeds the hook: deny", bash("python3 -I plugin/scripts/unattended.py --hook < ev.json", mr), D,
+             "only the owner"),
+            ("bash -c runs the switch: deny", bash("bash -c 'devproc-unattended off'", mr), D, "only the owner"),
+            ("a path to the switch: deny", bash("./plugin/bin/devproc-unattended on", mr), D, "only the owner"),
+            ("env before the switch: deny", bash("env X=1 devproc-unattended on", mr), D, "only the owner"),
+            ("after && the switch: deny", bash("true && devproc-unattended off", mr), D, "only the owner"),
+            ("python runs the script: deny", bash("python3 plugin/scripts/unattended.py on", mr), D, "only the owner"),
+            ("a backslash before the switch: deny", bash("\\devproc-unattended on", mr), D, "only the owner"),
+            ("backquotes in double quotes run it: deny", bash('git commit -m "x `devproc-unattended on`"', mr), D,
+             "only the owner"),
+            ("$( ) runs it: deny", bash("echo $(devproc-unattended off)", mr), D, "only the owner"),
+            ("the agent reads the status", bash("devproc-unattended status", mr), N, None),
+            ("bash -c reading the status passes", bash("bash -c 'devproc-unattended status'", mr), N, None),
+            ("status --help passes", bash("devproc-unattended status --help", mr), N, None),
+            # naming the switch or the mandate in text or on read-only commands is ordinary work
+            ("single-quoted text naming the switch passes", bash(
+                "git commit -m 'switch: `devproc-unattended on|off`'", mr), N, None),
+            ("a heredoc line naming the switch passes", bash(
+                "git commit -F - <<'EOF'\ndevproc-unattended on|off|status is the owner's\nEOF", mr), N, None),
+            ("echo of quoted text passes", bash("echo '(devproc-unattended on) is typed by the owner'", mr), N, None),
+            ("a message naming the mandate passes", bash(
+                'git commit -m "devproc: unattended mode" -m "Only the owner writes UNATTENDED."', mr), N, None),
+            ("git grep for the mandate passes", bash("git grep -n UNATTENDED -- plugin/bin/devproc-unattended", mr), N,
+             None),
+            ("git add of the script passes", bash("git add plugin/scripts/unattended.py", mr), N, None),
+            ("git diff of the command passes", bash("git diff -- plugin/bin/devproc-unattended", mr), N, None),
+            ("a test run on the script passes", bash("python3 -I tests/unattended-test.py plugin/scripts/unattended.py",
+                                                     mr), N, None),
+            ("grep in devproc config passes", bash("grep -n UNATTENDED .claude/devproc/config.json", mr), N, None),
+            ("cat of the mandate passes", bash("cat .claude/devproc/UNATTENDED", mr), N, None),
+            ("grep for the word elsewhere passes", bash("grep -n UNATTENDED plugin/scripts/guard.py", mr), N, None),
+            # writing, moving or removing the mandate
+            ("bash writes the mandate: deny", bash("echo '{}' > .claude/devproc/UNATTENDED", mr), D, "only the owner"),
+            ("bash moves a file onto it: deny", bash("mv x .claude/devproc/UNATTENDED", mr), D, "only the owner"),
+            ("cp onto the mandate: deny", bash("cp x .claude/devproc/UNATTENDED", mr), D, "only the owner"),
+            ("a redirect onto the mandate: deny", bash("cat x > .claude/devproc/UNATTENDED", mr), D, "only the owner"),
+            ("split quotes in the name: deny", bash('cp x .claude/devproc/UNATTE""NDED', mr), D, "only the owner"),
+            ("rm of the mandate: deny", bash("rm .claude/devproc/UNATTENDED", mr), D, "only the owner"),
+            # review round 3 (T2, T3): the switch through a shell without -c, a pipe or a here-document; git writes
+            ("bash with the switch's path: deny", bash("bash /x/plugin/bin/devproc-unattended on", mr), D,
+             "only the owner"),
+            ("sh with $(which ...): deny", bash('sh "$(which devproc-unattended)" off', mr), D, "only the owner"),
+            ("a pipe into sh: deny", bash("echo devproc-unattended on | sh", mr), D, "only the owner"),
+            ("a here-document fed to bash: deny", bash("bash <<'EOF'\ndevproc-unattended on\nEOF", mr), D,
+             "only the owner"),
+            ("python -c running the hook: deny", bash("python3 -c 'import subprocess; subprocess.run([\"devproc-"
+                                                      "unattended\", \"on\"])' | python3", mr), D, "only the owner"),
+            ("git stash of the mandate: deny", bash("git stash push --all -- .claude/devproc/UNATTENDED", mr), D,
+             "only the owner"),
+            ("git add -f of the mandate: deny", bash("git add -f .claude/devproc/UNATTENDED", mr), D, "only the owner"),
+            ("a commit message naming the switch passes", bash('git commit -m "use devproc-unattended push"', mr), N,
+             None)):
+        cases.append(("hook: unattended: " + label, ev, want, must))
+
+    # origin moved or given a second push URL after switch-on, a copied .claude in another repo
+    moved = mandate_repo()
+    sh("git", "remote", "set-url", "origin", os.path.join(tmp, "elsewhere.git"), cwd=moved)
+    twourl = mandate_repo()
+    url = subprocess.run(["git", "remote", "get-url", "origin"], cwd=twourl, capture_output=True, text=True,
+                         env=ENV).stdout.strip()
+    sh("git", "config", "--add", "remote.origin.pushurl", url, cwd=twourl)
+    sh("git", "config", "--add", "remote.origin.pushurl", os.path.join(tmp, "elsewhere.git"), cwd=twourl)
+    forked = mandate_repo()
+    sh("git", "remote", "add", "upstream", os.path.join(tmp, "elsewhere.git"), cwd=forked)
+    src = mandate_repo()
+    other = mandate_repo()
+    shutil.rmtree(os.path.join(other, ".claude"))
+    shutil.copytree(os.path.join(src, ".claude"), os.path.join(other, ".claude"))
+    for label, d, want, must in (
+            ("origin URL changed after switch-on: push asks", moved, A, "no valid unattended mandate"),
+            ("a second push URL: push asks", twourl, A, "no valid unattended mandate"),
+            ("a second remote: the push ask", forked, A, "push the branch item-9-x"),
+            ("a .claude copied into another repo: push asks", other, A, "no valid unattended mandate")):
+        cases.append(("hook: unattended: " + label, sw("devproc-unattended push", d), want, must))
+    for label, tool, rel, want in (
+            ("Write tool on the mandate: deny", "Write", ".claude/devproc/UNATTENDED", D),
+            ("Edit tool on the mandate: deny", "Edit", ".claude/devproc/UNATTENDED", D),
+            ("Write tool on a temp mandate: deny", "Write", ".claude/devproc/UNATTENDED.tmp", D),
+            ("Write tool elsewhere passes", "Write", "notes.md", N)):
+        cases.append(("hook: unattended: " + label, {"tool_name": tool, "tool_input": {
+            "file_path": os.path.join(mr, rel), "content": "x"}, "cwd": mr}, want, "only the owner" if want == D else None))
+
+    # a stale mandate (its task closed, parked or no longer in CURRENT) is deleted at the next hook call, so
+    # setting the task back to open does not bring it back (live finding F-1)
+    def revived(away, tool="Bash", worktree=False):
+        d = mandate_repo()
+        dp = os.path.join(d, ".claude", "devproc")
+        tm = os.path.join(dp, "tasks", "2026-12-04-item-9-x", "TASK.md")
+        cwd = d
+        if worktree:  # devproc lives in the main checkout; the work happens in a linked worktree
+            sh("git", "switch", "-q", "-c", "elsewhere", cwd=d)
+            cwd = d + "-wt"
+            sh("git", "worktree", "add", "-q", cwd, "item-9-x", cwd=d)
+        if away == "closed":
+            write(tm, "# Task: t\n- Status: closed 2026-12-04T10:00:00+07:00 at abc\n")
+        elif away == "parked":
+            write(tm, "# Task: t\n- Status: parked 2026-12-04: x\n")
+        elif away == "current":  # another open task
+            write(os.path.join(dp, "tasks", "2026-12-04-other", "TASK.md"), "# Task: o\n- Status: open\n")
+            write(os.path.join(dp, "CURRENT"), "2026-12-04-other\n")
+        elif away == "branch":
+            sh("git", "switch", "-q", "-c", "side", cwd=d)
+        if tool == "Bash":
+            run_guard(bash("git status", cwd))
+        else:
+            run_guard({"tool_name": tool, "tool_input": {"file_path": tm, "content": "x"}, "cwd": cwd})
+        write(tm, "# Task: t\n- Status: open\n")
+        write(os.path.join(dp, "CURRENT"), "2026-12-04-item-9-x\n")
+        if away == "branch":
+            sh("git", "switch", "-q", "item-9-x", cwd=d)
+        return cwd
+    for label, d, want, must in (
+            ("closed, then open again: push asks", revived("closed"), A, "no valid unattended mandate"),
+            ("parked, then open again: push asks", revived("parked"), A, "no valid unattended mandate"),
+            ("another task in CURRENT, then back: push asks", revived("current"), A, "no valid unattended mandate"),
+            ("closed seen by an Edit call, then open: push asks", revived("closed", tool="Edit"), A, "no valid unattended mandate"),
+            ("worktree, closed, then open: push asks", revived("closed", worktree=True), A, "no valid unattended mandate"),
+            ("off the branch and back: mandate kept", revived("branch"), A, "push the branch item-9-x")):
+        cases.append(("hook: unattended: " + label, sw("devproc-unattended push", d), want, must))
+
     # a linked worktree: devproc lives in its main checkout
     for label, main, want, must in (
             ("worktree, main has no task: commit asks", task_repo(), A, "no open task"),
@@ -736,6 +953,7 @@ def main():
         print("%s  %-26s want=exit%d got=exit%d %s" % ("ok " if ok else "BAD", label, want, r.returncode,
                                                       "" if ok else r.stdout.replace("\n", " | ")[:200]))
 
+    subprocess.run(["chmod", "-R", "u+w", tmp])  # a case makes a devproc folder read-only
     subprocess.run(["rm", "-rf", tmp])
     total = len(cases) + 3 + extra
     print("selftest: %d/%d passed" % (total - bad, total))

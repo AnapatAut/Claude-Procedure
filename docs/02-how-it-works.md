@@ -5,7 +5,7 @@
 1. `/devproc:start fix-login-redirect Light 123`
    - Checks `123` against the project's tracker block (`tracker.py`; asks once which tracker when there is none), looks the item up when a read command is set, and writes `- Ticket: item 123` after the owner confirms it.
    - Creates `.claude/devproc/tasks/2026-10-24-fix-login-redirect/` with `TASK.md`, `DECISIONS.md` and `run/`.
-   - Records the profile (Light, Standard or Heavy) and the mode (step-gated by default).
+   - Records the profile (Light, Standard or Heavy) and the mode: step-gated by default, autonomous under a written mandate, or unattended when the owner picks "Unattended (devproc)" (the task then runs on its own branch up to a pull request).
 2. `/devproc:baseline capture login -- curl -s localhost:3000/login -i`
    - Saves the output before any edit, with the git SHA and the exact command.
    - A baseline is never replaced afterwards.
@@ -68,7 +68,7 @@ After that:
 | File | Says |
 |---|---|
 | `00-precedence.md` | which document wins on a conflict; facts come from commands, not memory; evidence lives in `run/`; a check must be proven able to fail |
-| `10-modes.md` | step-gated by default; every owner question asked with the host's choice prompt, one at a time, the best clean and safe option first and marked (Recommended); autonomous runs only under a written mandate; the 7-item stop list; work in a task (the hook asks on a commit with none open); one task at a time (close or park the open one first); the presentation format |
+| `10-modes.md` | step-gated by default; every owner question asked with the host's choice prompt, one at a time, the best clean and safe option first and marked (Recommended); autonomous runs only under a written mandate; unattended runs (only the owner's switch; the whole task without asks on its one branch, the push and the pull request asked once each; ends with the task); the 7-item stop list; work in a task (the hook asks on a commit with none open); one task at a time (close or park the open one first); the presentation format |
 | `20-safety.md` | push only on a go; staged paths explicit; DB read-only by default; protection only grows (no deleting tests to go green); privacy: what never leaves the machine, made-up values instead, the private-names list |
 | `30-work.md` | baseline before the edit; differences need a DECISIONS row; the re-verify list; the mistake ladder; how decisions are recorded; browsers: each session its own, closed when done |
 
@@ -76,7 +76,7 @@ The project owns these files. Edit them as its procedure evolves. Upgrades never
 
 ## The guard hook
 
-It runs before every Bash command and every MCP tool call. It takes about 0.03 s, or up to about 0.05 s for a commit or a push. It writes nothing and never auto-approves anything. Its messages name the procedure part they enforce: P8 (P8b for privacy), P17 or P18 in `docs/PROCEDURE.md`.
+It runs before every Bash command, every MCP tool call and every Write, Edit, MultiEdit or NotebookEdit call. It takes about 0.03 s, or up to about 0.05 s for a commit or a push. It never auto-approves anything; the only file it ever changes is a stale unattended mandate, which it deletes. Its messages name the procedure part they enforce: P8 (P8b for privacy), P17 or P18 in `docs/PROCEDURE.md`.
 
 | Command | Decision |
 |---|---|
@@ -90,6 +90,9 @@ It runs before every Bash command and every MCP tool call. It takes about 0.03 s
 | `psql -c 'DROP TABLE x'`, `psql -f migrate.sql` (file contains a write), `psql` with no visible statement, `sqlite3 db 'delete …'`, `dropdb`, `supabase db push`, `prisma migrate deploy`, `npm run db:push` | **ask** |
 | `redis-cli set k v`, `mongosh --eval 'db.x.insertOne(…)'` | **ask** |
 | an MCP tool whose server or tool name says database (`db`, `sql`, `postgres`, `supabase`, `mongo`, …) and whose input contains a write | **ask** |
+| unattended mode (a valid mandate): `devproc-unattended push` with a clean leak scan, `devproc-unattended pr --title T --body-file F` with clean text, each typed alone | **ask**, naming the branch and origin's recorded URL or repo (`--dry-run`: no effect) |
+| unattended mode: a raw `git push` or `gh pr create`, `devproc-unattended push` with a prefix, path or other command, `gh pr merge` | **ask**, as without the mandate |
+| writing, moving or removing `.claude/devproc/UNATTENDED` (Bash, Write, Edit, `git stash`/`add -f` of it), or running `devproc-unattended on\|off` or the hook (also through `bash <path>`, a pipe into a shell, or a here-document a shell reads; `status`, `push` and `pr` go to the rows above) | **deny** |
 | `git status`, `git log --grep push`, `grep push`, `psql -c 'select 1'`, `psql -c "select replace(…)"`, `redis-cli get k`, everything else | no effect |
 
 Built-in leak patterns:

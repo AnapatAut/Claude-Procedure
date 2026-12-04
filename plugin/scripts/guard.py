@@ -43,10 +43,11 @@ import pwd
 import re
 import shlex
 import socket
+import shutil
 import subprocess
 import sys
 
-VERSION = "0.2.13"
+VERSION = "0.2.14"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -1458,6 +1459,272 @@ def no_open_task(repo):
     return False
 
 
+# Unattended mode (see scripts/unattended.py): the owner's mandate lets the task's one branch be pushed to
+# origin, and its pull request opened, without an ask. The agent may not write the mandate (a tripwire: the
+# agent runs as the same user, so a disguised script could still write it; what it could gain is bounded
+# to that one branch, still leak-scanned, and a PR the owner reviews).
+MANDATE_WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+MANDATE_PROGS = ("devproc-unattended", "unattended.py")
+# the switch's subcommands the agent may run: status reads; push and pr only in the exact form mandate_cmd checks
+MANDATE_AGENT_SUBS = ("status", "push", "pr")
+# commands that only read the files they name (a redirect onto the mandate is still refused)
+MANDATE_READERS = {"grep", "rg", "cat", "head", "tail", "less", "more", "ls", "stat", "file", "wc", "diff", "cmp",
+                   "sha256sum", "md5sum", "jq", "echo", "printf"}
+MANDATE_GIT_READS = {"grep", "log", "show", "diff", "status", "blame", "ls-files"}  # git commands that only read
+# the switch run as text fed to a shell or interpreter: a pipe into one, or a here-document one reads
+SWITCH_TEXT = re.compile(r"(?:devproc-unattended|unattended\.py)['\"]?\s*[,\s]\s*['\"]?(?:on|off|--hook)\b")
+FED_TO_SHELL = re.compile(r"\|\s*(?:\S*/)?(?:bash|sh|zsh|dash|ksh|python[0-9.]*)\b|(?:^|[;&|(\n]\s*)(?:\S*/)?"
+                          r"(?:bash|sh|zsh|dash|ksh|python[0-9.]*)\b[^\n]*<<")
+# a mandate only ever names a branch outside this list (unattended.py refuses the same names)
+MANDATE_REFUSED_BRANCHES = ("main", "master", "develop", "dev", "trunk", "gh-pages", "prod", "production", "staging",
+                            "release")
+OWN_SWITCH = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin",
+                                           "devproc-unattended"))
+MANDATE_DENY = ("devproc (unattended mode): only the owner sets or clears the unattended mandate, with a choice "
+                "prompt answer or a command typed with ! (devproc-unattended on|off). The agent may read it "
+                "(devproc-unattended status) and use `devproc-unattended push` and `devproc-unattended pr`, but not "
+                "write, move or remove it, or run on/off or the hook.")
+
+
+def mandate_stale(dp):
+    """True when dp (a .claude/devproc folder) holds a mandate that no longer belongs to the current, open task:
+    CURRENT is missing, empty or names another task, that task's TASK.md is missing or its Status is not open,
+    or the mandate cannot be read. A checkout on another branch does not make it stale."""
+    path = os.path.join(dp, "UNATTENDED")
+    if not os.path.lexists(path):
+        return False
+    try:
+        with open(path, encoding="utf-8") as f:
+            m = json.load(f)
+        with open(os.path.join(dp, "CURRENT"), encoding="utf-8", errors="replace") as f:
+            name = f.read().strip()
+        with open(os.path.join(dp, "tasks", name, "TASK.md"), encoding="utf-8", errors="replace") as f:
+            st = TASK_STATUS.search(f.read())
+    except (OSError, ValueError):
+        return True
+    return (not isinstance(m, dict) or not name or m.get("task") != name
+            or (st is not None and st.group(1).lower() != "open"))
+
+
+def burn_stale_mandate(dp):
+    """Delete a stale mandate, so a task that is closed or parked and later set back to open does not get it
+    back: the owner switches unattended mode on again."""
+    if mandate_stale(dp):
+        try:
+            os.remove(os.path.join(dp, "UNATTENDED"))
+        except OSError:
+            pass
+
+
+def devproc_dir_up(cwd):
+    """The nearest .claude/devproc folder (with config.json) at or above cwd, or in the main checkout of the
+    linked worktree cwd is in, without running git; or None."""
+    d = os.path.realpath(cwd)
+    while True:
+        dp = os.path.join(d, ".claude", "devproc")
+        if os.path.isfile(os.path.join(dp, "config.json")):
+            return dp
+        if os.path.isfile(os.path.join(d, ".git")):  # a linked worktree: "gitdir: <main>/.git/worktrees/<name>"
+            try:
+                with open(os.path.join(d, ".git"), encoding="utf-8", errors="replace") as f:
+                    m = re.match(r"gitdir:\s*(.+?)[/\\]\.git[/\\]worktrees[/\\]", f.read())
+            except OSError:
+                m = None
+            if m:
+                dp = os.path.join(os.path.realpath(os.path.join(d, m.group(1))), ".claude", "devproc")
+                return dp if os.path.isfile(os.path.join(dp, "config.json")) else None
+        up = os.path.dirname(d)
+        if up == d:
+            return None
+        d = up
+
+
+def mandate_branch(repo):
+    """The task branch a valid unattended mandate allows here, or None. Valid: the mandate names the task that
+    CURRENT names, that task is open, its branch is the task folder's name without the date, it is not a
+    default branch, and the checkout is on it."""
+    r = git(repo, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
+    lines = r.stdout.decode(errors="replace").splitlines() if r.returncode == 0 else []
+    if len(lines) != 2:
+        return None
+    for root in (lines[0], os.path.dirname(lines[1])):
+        dp = os.path.join(root, ".claude", "devproc")
+        if not os.path.isfile(os.path.join(dp, "config.json")):
+            continue
+        try:  # a stale mandate was already deleted by decide() (devproc_dir_up also finds a worktree's main)
+            with open(os.path.join(dp, "UNATTENDED"), encoding="utf-8") as f:
+                m = json.load(f)
+            with open(os.path.join(dp, "CURRENT"), encoding="utf-8", errors="replace") as f:
+                name = f.read().strip()
+            if not name or "/" in name or "\\" in name or name in (".", ".."):
+                return None
+            with open(os.path.join(dp, "tasks", name, "TASK.md"), encoding="utf-8", errors="replace") as f:
+                st = TASK_STATUS.search(f.read())
+        except (OSError, ValueError):
+            return None
+        branch = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", name)
+        if (not isinstance(m, dict) or m.get("task") != name or m.get("branch") != branch
+                or branch in MANDATE_REFUSED_BRANCHES or (st is not None and st.group(1).lower() != "open")):
+            return None
+        # the mandate is for this repo and for origin's push URL as it was at switch-on
+        if not m.get("repo") or m.get("repo") != os.path.realpath(lines[1]):
+            return None
+        u = git(repo, "remote", "get-url", "--push", "--all", "origin")
+        if not m.get("pushurl") or u.returncode != 0 or u.stdout.decode(errors="replace").split() != [m.get("pushurl")]:
+            return None
+        h = git(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
+        return branch if h.returncode == 0 and h.stdout.decode(errors="replace").strip() == branch else None
+    return None
+
+
+def switch_runs(cmd, cwd, depth=0):
+    """Each place the command runs the switch or its script: a list of (segment, k) where segment[k] is the
+    program word (for an interpreter, the script). Here-document bodies, quoted words and single-quoted text
+    are not commands; a backquote or $( ) outside single quotes is. A command that cannot be parsed and
+    names the switch counts as a run: [(None, None)]."""
+    if depth > 4:
+        return [(None, None)] if re.search(r"devproc-unattended|unattended\.py", cmd) else []
+    if FED_TO_SHELL.search(cmd) and SWITCH_TEXT.search(cmd):
+        return [(None, None)]
+    stripped, _ = split_heredocs(cmd, cwd)
+    out = []
+    unq = re.sub(r"'[^']*'", "''", stripped)
+    for inner in re.findall(r"`([^`]*)`", unq) + re.findall(r"\$\(([^()]*)\)", unq):
+        out += switch_runs(inner, cwd, depth + 1)
+    segs = segments(stripped)
+    if segs is None:
+        return out + ([(None, None)] if re.search(r"devproc-unattended|unattended\.py", stripped) else [])
+    for seg in segs:
+        if seg in ("(", ")"):
+            continue
+        k, interp = 0, False
+        while k < len(seg):
+            t, b = seg[k], base(seg[k])
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t) or t in KEYWORDS:
+                k += 1
+            elif b in SHELLS and shell_script(seg, k) is not None:
+                out += switch_runs(shell_script(seg, k), cwd, depth + 1)
+                break
+            elif b in WRAPPERS or b in SHELLS or re.match(r"^python[0-9.]*$", b):
+                interp = interp or b in SHELLS or b.startswith("python")
+                k += 1
+                while k < len(seg) and (seg[k].startswith("-") or re.match(r"^[0-9.]+[smhd]?$", seg[k])
+                                        or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", seg[k])):
+                    k += 1
+            else:
+                # a script a shell or interpreter runs may be named through $( ) or a variable
+                if b in MANDATE_PROGS or (interp and any(p in t for p in MANDATE_PROGS)):
+                    out.append((seg, k))
+                break
+    return out
+
+
+def switch_sub(seg, k):
+    """The subcommand after the program word (options skipped), or None."""
+    return next((a for a in seg[k + 1:] if not a.startswith("-")), None)
+
+
+def mandate_cmd(cmd, cwd):
+    """The decision for `devproc-unattended push|pr`: an ask that says what goes where (D-10: the push and the
+    pull request always need the owner's go, also in unattended mode), a deny on a leak or a privacy hit, or
+    None for a --dry-run, which only prints the command. "skip" when the command does not run them."""
+    runs = [(seg, k) for seg, k in switch_runs(cmd, cwd) if seg is not None and switch_sub(seg, k) in ("push", "pr")]
+    if not runs:
+        return "skip"
+    head = "devproc (P17, unattended mode): "
+    segs = segments(split_heredocs(cmd, cwd)[0]) or []
+    seg, k = runs[0]
+    word = seg[0] if seg else ""
+    if (len(runs) != 1 or len(segs) != 1 or k != 0
+            or not (word == "devproc-unattended" or ("/" in word and os.path.realpath(os.path.join(cwd, word)) == OWN_SWITCH))):
+        return ("ask", head + "run `devproc-unattended push` or `devproc-unattended pr ...` alone, as a plain "
+                "command (no prefix, wrapper, other path or other command). It needs the owner's explicit go.")
+    # Claude Code puts plugin bin/ folders after the session's PATH, which is the PATH this hook sees: a
+    # devproc-unattended found there would run instead of this plugin's
+    found = shutil.which("devproc-unattended")
+    if word == "devproc-unattended" and found and os.path.realpath(found) != OWN_SWITCH:
+        return ("ask", head + "another devproc-unattended comes first on PATH (%s). It needs the owner's explicit "
+                "go." % found)
+    branch = mandate_branch(cwd)
+    if not branch:
+        return ("ask", head + "no valid unattended mandate here (the owner switches it on; the task must be open "
+                "and the checkout on its branch). It needs the owner's explicit go.")
+    try:
+        with open(os.path.join(devproc_dir_up(cwd) or "", "UNATTENDED"), encoding="utf-8") as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        m = {}
+    dry = "--dry-run" in seg[2:]
+    sub, args = switch_sub(seg, k), [a for a in seg[2:] if a != "--dry-run"]
+    if sub == "push":
+        if args:
+            return ("ask", head + "`devproc-unattended push` takes no arguments. It needs the owner's explicit go.")
+        hits, note = leak_scan(cwd, "unpushed", "origin", ["origin", branch])
+        if hits is None:
+            return ("ask", head + "leak scan could NOT run (%s). It needs the owner's explicit go." % note)
+        if hits:
+            return ("deny", "devproc (P8): push blocked. leak scan found %d hit(s) (%s):\n%s\nRemove them from "
+                    "the commits (made-up values for private data). %s" % (len(hits), note, fmt_hits(hits),
+                                                                         ALLOW_HINT))
+        if dry:
+            return None
+        return ("ask", head + "push the branch %s to %s (origin's push URL when unattended mode was switched "
+                "on). Leak scan clean (%s). The push needs the owner's explicit go, also in unattended mode."
+                % (branch, m.get("pushurl") or "origin", note))
+    take = {"--title", "--body-file", "--base"}
+    words, k2 = ["gh", "pr", "create", "--head", branch], 0
+    while k2 < len(args):
+        a = args[k2]
+        if a in take and k2 + 1 < len(args):
+            words += [a, args[k2 + 1]]
+            k2 += 2
+        elif a == "--draft":
+            k2 += 1
+        else:
+            return ("ask", head + "`devproc-unattended pr` takes --title, --body-file, --base and --draft only. "
+                    "It needs the owner's explicit go.")
+    pdeny, _ = outward(" ".join(shlex.quote(w) for w in words), cwd)
+    if pdeny:
+        return ("deny", "\n".join(pdeny))
+    if dry:
+        return None
+    return ("ask", head + "open the pull request of %s on %s. Privacy scan of its text: clean. The pull request "
+            "needs the owner's explicit go, also in unattended mode." % (branch, m.get("ghrepo") or "origin's repo"))
+
+
+def mandate_write(tool, tin, cwd):
+    """A deny reason when the agent would write, move or remove the mandate, or run the switch; else None."""
+    if tool in MANDATE_WRITE_TOOLS:
+        p = tin.get("file_path") or tin.get("notebook_path") or ""
+        full = os.path.realpath(os.path.join(cwd, os.path.expanduser(p)))
+        if os.path.basename(full).startswith("UNATTENDED") and full.split(os.sep)[-3:-1] == [".claude", "devproc"]:
+            return MANDATE_DENY
+        return None
+    if tool == "Bash":
+        cmd = tin.get("command") or ""
+        for seg, k in switch_runs(cmd, cwd):
+            if seg is None or switch_sub(seg, k) not in MANDATE_AGENT_SUBS:
+                return MANDATE_DENY
+        near = "devproc" in cmd or (os.sep + os.path.join(".claude", "devproc")) in os.path.realpath(cwd)
+        if near:
+            segs = segments(split_heredocs(cmd, cwd)[0])
+            if segs is None:
+                return MANDATE_DENY
+            for seg in segs:
+                if seg in ("(", ")"):
+                    continue
+                named = [i for i, t in enumerate(seg) if re.search(r"(?:^|/)UNATTENDED[^/\s]*$", t)]
+                if not named:
+                    continue
+                words = [t for t in seg if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t)]
+                first = base(words[0]) if words else ""
+                sub = next((t for t in words[1:] if not t.startswith("-")), "") if first in ("git", "git.exe") else ""
+                redirect = any(i > 0 and re.search(r"[<>]", seg[i - 1]) for i in named)
+                if redirect or not (first in MANDATE_READERS or sub in MANDATE_GIT_READS):
+                    return MANDATE_DENY
+    return None
+
+
 def outward(cmd, cwd):
     """(deny reasons, ask reasons) for git commit/tag/merge/notes and gh calls in a Bash command."""
     deny, ask = [], []
@@ -1535,6 +1802,19 @@ def decide(event):
     tin = event.get("tool_input") or {}
     cwd = event.get("cwd") or os.getcwd()
 
+    guarded = mandate_write(tool, tin, cwd)
+    if guarded:
+        return ("deny", guarded)
+    try:  # every call: a mandate whose task is no longer the current, open one is deleted
+        dp = devproc_dir_up(cwd)
+        if dp:
+            burn_stale_mandate(dp)
+    except Exception:
+        pass
+    if tool == "Bash":
+        mc = mandate_cmd(tin.get("command") or "", cwd)
+        if mc != "skip":
+            return mc
     if tool.startswith("mcp__"):
         forge = mcp_forge(tool, tin, cwd)
         if forge:
