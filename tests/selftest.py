@@ -382,6 +382,7 @@ def privacy_cases(tmp, remote, me):
     # gh: the text it sends
     write(os.path.join(w, "notes.md"), "# v1\nfrom " + TSNAME + "\n")
     write(os.path.join(w, "m.graphql"), "mutation { addStar(input: {}) { clientMutationId } }\n")
+    write(os.path.join(w, "merge.json"), '{"query": "mutation { mergePullRequest(input: {}) { clientMutationId } }"}\n')
     for label, cmd, want, must in (
             ("release notes leak", "gh release create v1 --notes 'see %s'" % SESS_URL, D, "<notes>:1"),
             ("release clean -> ask", "gh release create v1 --notes 'fixes'", A, "publishes"),
@@ -390,18 +391,70 @@ def privacy_cases(tmp, remote, me):
             ("release unreadable file", "gh release create v1 -F nope.md", A, "could NOT run"),
             ("release tag name", "gh release create %s-v1 --notes x" % PRIV, D, "<tag name>"),
             ("pr body leak", "gh pr create --title t --body '%s'" % SESS_URL, D, "<body>:1"),
-            ("pr clean", "gh pr create --title t --body 'fix'", N, None),
+            ("pr without --head -> deny", "gh pr create --title t --body 'fix'", D, "without --head"),
+            ("pr --fill without --head -> deny", "gh pr create --fill", D, "without --head"),
+            ("pr clean with --head -> ask", "gh pr create --head b1 --title t --body 'fix'", A, "publishes"),
+            ("pr -H joined form", "gh pr create -Hb1 -t t -b fix", A, "publishes"),
+            ("pr new without --head -> deny", "gh pr new --fill", D, "without --head"),
+            ("global -R before the group", "gh -R o/r pr merge 5", A, "same as a push"),
+            ("unknown option before the action -> ask", "gh pr -A view merge 5", A, "publishes"),
+            ("one-word gh alias -> ask", "gh pm", A, "publishes"),
+            ("gh pr alone prints help", "gh pr", N, None),
+            ("--help only reads", "gh pr merge 5 --help", N, None),
+            ("pr ls alias", "gh pr ls", N, None),
+            ("pr update-branch -> ask as a push", "gh pr update-branch 5", A, "same as a push"),
+            ("api update-branch -> ask as a push", "gh api -X PUT repos/o/r/pulls/5/update-branch", A, "same as a push"),
+            ("api graphql --input file mutation -> ask as a push", "gh api graphql --input merge.json", A,
+             "same as a push"),
+            ("api graphql --input heredoc mutation -> ask as a push",
+             "gh api graphql --input - <<'EOF'\n{\"query\": \"mutation{mergePullRequest(input:{}){clientMutationId}}\"}\nEOF",
+             A, "same as a push"),
+            ("pr head name leak", "gh pr create --head=%s-fix -t t -b x" % PRIV, D, "<head>:1"),
+            ("pr merge -> ask as a push", "gh pr merge 5 --squash --delete-branch", A, "same as a push"),
+            ("pr merge --auto -> ask as a push", "gh pr merge 5 --merge --auto", A, "same as a push"),
+            ("repo sync of a fork -> ask as a push", "gh repo sync o/fork", A, "same as a push"),
+            ("repo sync of the local repo -> ask", "gh repo sync", A, "publishes or changes"),
+            ("pr edit clean -> ask", "gh pr edit 5 --body ok", A, "publishes"),
+            ("pr comment clean -> ask", "gh pr comment 5 --body ok", A, "publishes"),
+            ("pr review --comment is a switch", "gh pr review 5 --comment --body 'for %s'" % PRIV, D, "<body>:1"),
+            ("pr review approve -> ask", "gh pr review 5 --approve", A, "publishes"),
+            ("pr close comment leak", "gh pr close 5 -c 'for %s'" % PRIV, D, "<c>:1"),
+            ("issue close comment leak", "gh issue close 3 --comment 'for %s'" % PRIV, D, "<comment>:1"),
+            ("issue close clean -> ask", "gh issue close 3 --comment ok", A, "publishes"),
+            ("workflow run -> ask", "gh workflow run ci.yml", A, "publishes"),
+            ("unknown gh write -> ask", "gh frobnicate now", A, "publishes"),
+            ("api merge -> ask as a push", "gh api -X PUT repos/o/r/pulls/5/merge", A, "same as a push"),
+            ("api graphql merge -> ask as a push",
+             "gh api graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'", A, "same as a push"),
+            ("api -H is a header, read", "gh api -H 'Accept: x' repos/o/r/pulls", N, None),
+            ("pr view", "gh pr view 5", N, None),
+            ("pr list with a value", "gh pr list --limit 5", N, None),
+            ("pr checkout", "gh pr checkout 5", N, None),
+            ("search", "gh search repos foo", N, None),
+            ("run watch", "gh run watch 1", N, None),
+            ("auth status", "gh auth status", N, None),
             ("issue create clean -> ask", "gh issue create --title t --body b", A, "publishes"),
             ("issue comment leak", "gh issue comment 3 -b 'ping %s'" % EMAIL, D, "[email]"),
             ("api field leak", "gh api repos/o/r/issues -f body='%s'" % TSKEY, D, "[tailscale-key]"),
             ("release view", "gh release view v1", N, None)):
         cases.append(("gh: " + label, bash(cmd, w), want, must))
-    for label, tool, tin, want in (
-            ("mcp github PR body leak", "mcp__github__create_pull_request", {"body": "x " + SESS_URL}, D),
-            ("mcp github comment clean", "mcp__github__add_issue_comment", {"body": "thanks"}, N),
-            ("mcp github issue clean -> ask", "mcp__github__create_issue", {"title": "t", "body": "b"}, A),
-            ("mcp github read", "mcp__github__get_issue", {"q": EMAIL}, N)):
-        cases.append((label, {"tool_name": tool, "tool_input": tin, "cwd": w}, want, None))
+    for label, tool, tin, want, must in (
+            ("mcp github PR body leak", "mcp__github__create_pull_request", {"body": "x " + SESS_URL}, D, None),
+            ("mcp github comment clean -> ask", "mcp__github__add_issue_comment", {"body": "thanks"}, A,
+             "publishes"),
+            ("mcp github merge -> ask as a push", "mcp__github__merge_pull_request", {"pull_number": 5}, A,
+             "same as a push"),
+            ("mcp github push files -> ask as a push", "mcp__github__push_files", {"branch": "main"}, A,
+             "same as a push"),
+            ("mcp github issue clean -> ask", "mcp__github__create_issue", {"title": "t", "body": "b"}, A,
+             "publishes"),
+            ("mcp github delete file -> ask as a push", "mcp__github__delete_file", {"path": "a"}, A,
+             "same as a push"),
+            ("mcp github run workflow -> ask", "mcp__github__run_workflow", {"workflow_id": "ci"}, A, "publishes"),
+            ("mcp github profile is not a push", "mcp__github__update_profile", {"bio": "x"}, A, "publishes"),
+            ("mcp github issue_read", "mcp__github__issue_read", {"q": EMAIL}, N, None),
+            ("mcp github read", "mcp__github__get_issue", {"q": EMAIL}, N, None)):
+        cases.append((label, {"tool_name": tool, "tool_input": tin, "cwd": w}, want, must))
     return cases
 
 

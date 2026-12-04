@@ -3,11 +3,11 @@
 
 - Default mode is step-gated: explain the step, get approval, apply, verify, present, STOP. "Proceed" means apply, verify and present. It never means commit.
 - Owner questions (a ruling; a go for a step, apply, commit, push, close; profile, mode, park): ask with the host's choice tool when it has one (Claude Code: AskUserQuestion), one per prompt, one by one, never as free text at the end of a message. The recommended option comes first, marked "(Recommended)": the best option that is clean and safe. Open values (ids, a command, a reason): offer likely values; the owner types any other. A dismissed prompt or a message that does not answer the question is no answer: do not go on. Shape and recording: skill `/devproc:decision`.
-- Autonomous runs happen only under a written mandate in `TASK.md` naming: the range, the stop list, the retry budget (default 2 fix attempts per red check), whether commits need a word. Push never happens without a go. Gates the mandate covers are not asked; the stops below are.
+- Autonomous runs happen only under a written mandate in `TASK.md` naming: the range, the stop list, the retry budget (default 2 fix attempts per red check), whether commits need a word. Push, or a merge on GitHub, never happens without a go. Never run an autonomous run in `bypassPermissions` mode: it drops Claude Code's own prompts (the guard's asks still come); use the default or `auto` mode. Gates the mandate covers are not asked; the stops below are.
 - Stop at once, in both modes, on:
   1. a security finding (record it first; continue only if the mandate says so and it does not touch the code being changed);
   2. any write to a shared or production database;
-  3. push, deploy, or setting a tracker item to Done;
+  3. push, a merge on GitHub, deploy, or setting a tracker item to Done;
   4. new behaviour a user would see that is not on the allowed-differences list;
   5. a check still red after the retry budget;
   6. a product question nobody has ruled on;

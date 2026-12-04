@@ -70,7 +70,7 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
 ```
 
 - `<dir>` in a git repo must be the **top level of the main checkout**: Claude Code keeps local plugin settings there. A subdirectory or a linked worktree is refused, and the message names the right directory.
-- Restart Claude Code sessions in `<dir>` after install or upgrade.
+- After an install, upgrade or repair, run `/reload-plugins` in open Claude Code sessions in `<dir>` (or start a new session): it loads the guard, skills and agent. The rule files load at the next session start.
 - Each installed directory runs **its own read-only snapshot** of the plugin, `<dir>/.claude/devproc/dist/<version>/`, registered as a marketplace of its own (`devproc-<id>`). Editing or pulling the clone changes no installed directory, and directories can be on different versions.
 - **A version's code never changes.** After any change under `plugin/`, raise `version` in `plugin/.claude-plugin/plugin.json`, then run `install.sh --upgrade --apply <dir>` per directory. An upgrade from a changed source with the same version is refused.
 - Moved or copied a project folder? `--status` reports it and `--repair` fixes it (or `--upgrade`, when the source is at a newer version: it fixes the same problems). The folder gets a marketplace named for its new place; the original is not touched. Until the repair, a session in a moved folder runs without devproc, and a session in a copy loads the original's snapshot.
@@ -153,18 +153,18 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
   - It knows a private name only if the name is listed, or is this machine's user or host name.
   - An email or UUID a project has to publish needs a `privacyAllow` entry.
   - `--scan-history` checks every commit; `--scan-unpushed` checks only what a push would send.
-- **Headless `claude -p`:** there is no one to ask, so an "ask" becomes a refusal.
-- **Hook timeout:** 150 s. If Claude Code kills the hook, the command falls back to normal permission rules.
+- **Permission modes:** an "ask" still prompts in every interactive mode, `bypassPermissions` included (tested with Claude Code 2.1.336). In `dontAsk` mode and headless `claude -p` there is no one to ask, so an "ask" becomes a refusal. A "deny" blocks in every mode. A command you type yourself with `!` is not checked: hooks do not fire on it.
+- **Hook failure blocks:** the hook has `"onFailure": "block"`. By the Claude Code docs (2.1.295 or later), a guard that times out (150 s), cannot start or prints bad JSON then blocks the command instead of letting it run. Tested: `claude plugin validate` accepts the field and rejects other values; a missing guard script makes `python3` exit 2, which Claude Code treats as a block even without the field. Not tested: a live timeout, and Claude Code before 2.1.336 (an older version may refuse the field). If `python3` is missing or broken, every Bash and MCP call is blocked until it is fixed. A bug inside the guard asks on the commands it guards (git, gh, push, DB) and lets others run. A session still running on a snapshot that an uninstall or a second upgrade removed cannot start the guard either, so every Bash and MCP call in it is blocked until `/reload-plugins` or a new session.
 
 ## Tests
 
 ```bash
-python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 248 cases, exit 0
+python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 291 cases, exit 0
 python3 -I tests/selftest.py tests/mutant_noop.py      # must exit 1
 python3 -I tests/tracker-test.py plugin/scripts/tracker.py  # tracker link: ids, refs, commands, Ticket line, commit subjects
 python3 -I tests/tracker-mutants.py                    # 33 planted defects in tracker.py, each must turn its test red
 python3 -I tests/smoke.py plugin/scripts/guard.py      # the installer's few cases, under a second (exit 1 on tests/mutant_noop.py)
-python3 -I tests/guard-mutants.py                      # 101 planted defects in the privacy and tracker-post checks, each must turn the self-test red
+python3 -I tests/guard-mutants.py                      # 119 planted defects in the privacy, gh and tracker-post checks, each must turn the self-test red
 python3 -I tests/e2e-parallel.py                       # the e2e below as 53 independent units, one per CPU, real CLI (about 3 min on 8 CPUs)
 tests/installer-e2e.sh                                 # the same checks in one serial run: sandbox CLAUDE_CONFIG_DIR + throwaway dirs, 451 checks (about 18 min; before a release; needs the v0.2.0 tag, or OLD_SRC)
 tests/installer-killsweep.sh                           # SIGKILL before every step of install, upgrade, uninstall: 190 checks

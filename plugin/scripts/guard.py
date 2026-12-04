@@ -46,7 +46,7 @@ import socket
 import subprocess
 import sys
 
-VERSION = "0.2.11"
+VERSION = "0.2.12"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -990,8 +990,31 @@ GIT_LONG_TAKES = {"--message", "--file", "--template", "--author", "--reuse-mess
                   "--ref", "--into-name"}
 GIT_SHORT_TAKES = {"commit": "mFtCc", "tag": "mFu", "merge": "mFsX", "notes": "mFcC", "commit-tree": "mFp"}
 GIT_SHORT_OPTIONAL = {"commit": "Su", "tag": "n", "merge": "S", "notes": "", "commit-tree": "S"}
-GH_PUBLISH = {("release", "create"), ("release", "edit"), ("release", "upload"), ("release", "delete"),
-              ("issue", "create"), ("gist", "create"), ("gist", "edit"), ("repo", "create"), ("repo", "edit")}
+# gh commands that only read. Every other gh command (group and action) asks: it writes, or may write,
+# to a shared place, and a new gh write is asked by default rather than let through (P17).
+GH_READ = {"pr": {"view", "list", "ls", "status", "diff", "checks", "checkout", "co"},
+           "issue": {"view", "list", "ls", "status"},
+           "release": {"view", "list", "download", "verify", "verify-asset"},
+           "repo": {"view", "list", "clone"},
+           "run": {"view", "list", "watch", "download"},
+           "workflow": {"view", "list"},
+           "gist": {"view", "list", "clone"},
+           "label": {"list"}, "secret": {"list"}, "variable": {"list", "get"}, "cache": {"list"},
+           "project": {"list", "view", "item-list", "field-list"},
+           "ruleset": {"list", "view", "check"},
+           "search": None, "help": None, "completion": None, "version": None, "status": None, "browse": None,
+           "auth": {"status"}, "config": {"get", "list"}, "extension": {"list", "search", "browse"},
+           "alias": {"list"}, "org": {"list"}, "codespace": {"list", "view"},
+           "attestation": {"verify", "download"}}  # None: every action of the group only reads
+# gh writes that change a branch on GitHub, the same outcome as a push
+GH_PUSH = {("pr", "merge"), ("pr", "update-branch"), ("pr", "revert")}  # gh repo sync REPO: see gh_call_hits
+GH_CREATE = ("create", "new")  # gh's own alias of create
+# gh options a command line may use before its action word without taking the next word
+GH_SWITCH = {"-h", "--help", "--version"}
+GH_API_PUSH = re.compile(r"/pulls/[^/\s]+/(?:merge|update-branch)\b|/merges\b|/merge-upstream\b|/git/refs\b|"
+                         r"/contents/|/branches/[^/\s]+/rename\b|"
+                         r"\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch|createCommitOnBranch|"
+                         r"updateRef|updateRefs|createRef)\b")
 GH_TEXT = {"-t", "--title", "-b", "--body", "-n", "--notes", "-m", "--message", "--desc",
            "--description", "-f", "--raw-field", "--subject", "--trailer"}  # -d: gist and repo only, see gh_call_hits
 GH_FILE = {"-F", "--body-file", "--notes-file", "--input"}
@@ -1001,7 +1024,12 @@ GH_TAKES = GH_TEXT | GH_FILE | {"--field", "-R", "--repo", "--target", "-l", "--
                                 "--project", "-M", "--milestone", "--jq", "-q", "--template", "-T",
                                 "--notes-start-tag", "--discussion-category", "-e", "--env", "--state"}
 MCP_FORGE = re.compile(r"(?i)(^|[_-])(github|gitlab|bitbucket|gitea|codeberg|forgejo)([_-]|$)")
-MCP_WRITE = re.compile(r"(?i)create|update|add|comment|push|release|write|edit|post|fork|merge|submit|reply|publish")
+# a forge MCP tool that only reads: its last name part starts with one of these words. Every other forge
+# tool asks (a new write tool is asked by default rather than let through).
+MCP_READ = re.compile(r"(?i)^(get|list|search|read|view|fetch|show|query|find|describe|download|whoami)(?:[_-]|$)"
+                      r"|[_-](read|get|list|search|view)$")  # also issue_read, pull_request_read
+# a forge MCP write that changes a branch (merge, push, a file commit or delete, a ref): asked as a push
+MCP_PUSH_WORDS = {"merge", "push", "file", "files", "branch", "branches", "ref", "refs", "commit", "commits"}
 IDENTITY_ENV = re.compile(r"^(GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL)|EMAIL)=(.*)$", re.S)
 IDENTITY_CFG = re.compile(r"^(user|author|committer)\.(name|email)=(.*)$", re.S)
 
@@ -1269,20 +1297,35 @@ def git_call_hits(kind, repo, rest, stdin, idn):
 
 def gh_call_hits(cwd, rest, stdin):
     """Scan the text a gh command sends. Returns (hits, note, what, publishes) or None when it
-    sends no text devproc knows of; hits None = could not run."""
-    words, k = [], 0
+    only reads and sends no text devproc knows of; hits None = could not run. publishes: False (reads),
+    "push" (changes a branch on GitHub), "nohead" (gh pr create without --head: gh may push the
+    branch itself) or "publish" (any other write)."""
+    words, k, unsure = [], 0, False
     while k < len(rest):
         a = rest[k]
         if a.startswith("-"):
+            if len(words) < 2 and "=" not in a and a not in GH_TAKES and a not in GH_SWITCH:
+                unsure = True  # gh may take the next word as this option's value: the action word is not sure
             k += 2 if ("=" not in a and a in GH_TAKES) else 1
             continue
         words.append(a)
         k += 1
-    if len(words) < 2:
+    if not words:
         return None
-    group, action = words[0], words[1]
-    publishes = (group, action) in GH_PUBLISH
-    what = "gh %s %s" % (group, action)
+    group, action = words[0], (words[1] if len(words) > 1 else "")
+    # one word (gh status, gh pr) only reads or prints help, unless it is a user's gh alias: those ask
+    reads = (group in GH_READ and (GH_READ[group] is None or action in GH_READ[group] or not action)
+             and not unsure) or "--help" in rest or "-h" in rest
+    publishes = False if reads else "push" if (group, action) in GH_PUSH else "publish"
+    if (group, action) == ("repo", "sync") and len(words) > 2:
+        publishes = "push"  # gh repo sync OWNER/REPO updates that repository on GitHub
+    if group == "pr" and action in GH_CREATE and not reads and not any(  # in gh api, -H is --header
+            a in ("-H", "--head") or a.startswith("--head=") or (a.startswith("-H") and len(a) > 2)
+            for a in rest):
+        publishes = "nohead"
+    # close -c/--comment takes the comment text (in gh pr review, --comment is a switch)
+    closing = action == "close" and group in ("pr", "issue")
+    what = "gh " + " ".join(words[:2])
     texts = []
     method, fields = None, []
     try:
@@ -1290,7 +1333,8 @@ def gh_call_hits(cwd, rest, stdin):
         while k < len(rest):
             a = rest[k]
             name, eq, val = a.partition("=") if a.startswith("--") else (a, "", "")
-            if not eq and (name in GH_TAKES or (name == "-d" and group in ("gist", "repo"))):
+            if not eq and (name in GH_TAKES or (name == "-d" and group in ("gist", "repo"))
+                           or (closing and name in ("-c", "--comment"))):
                 val = rest[k + 1] if k + 1 < len(rest) else ""
                 k += 1
             k += 1
@@ -1301,8 +1345,11 @@ def gh_call_hits(cwd, rest, stdin):
                     method = name[2:].upper()
                 if name in ("-f", "--raw-field", "-F", "--field", "--input"):
                     fields.append(val)
-            if name in GH_TEXT or (name == "-d" and group in ("gist", "repo")):
+            if name in GH_TEXT or (name == "-d" and group in ("gist", "repo")) or (
+                    closing and name in ("-c", "--comment")):
                 texts.append(("<%s>" % name.lstrip("-"), val))
+            elif group == "pr" and (name in ("-H", "--head") or (name.startswith("-H") and len(name) > 2)):
+                texts.append(("<head>", val if name in ("-H", "--head") else name[2:]))  # a branch name
             elif name in ("-F", "--field") and group == "api":
                 key, _, v = val.partition("=")
                 if v.startswith("@"):
@@ -1319,12 +1366,16 @@ def gh_call_hits(cwd, rest, stdin):
                     raise ScanError("cannot read the text given with %s (a file that is missing, or stdin "
                                     "from a pipe)" % name)
                 texts.append(("<%s>" % name.lstrip("-"), body))
+                if group == "api":
+                    fields.append(body)  # --input: the request body, e.g. a graphql mutation
         if group == "api":
             # gh api sends a POST when it has fields, unless -X GET; a graphql call writes only with a mutation
             if words[1] == "graphql":
-                publishes = any(re.search(r"\bmutation\b", f) for f in fields)
+                writes = any(re.search(r"\bmutation\b", f) for f in fields)
             else:
-                publishes = method not in (None, "GET") or (bool(fields) and method is None)
+                writes = method not in (None, "GET") or (bool(fields) and method is None)
+            publishes = False if not writes else (
+                "push" if any(GH_API_PUSH.search(x) for x in [words[1]] + fields) else "publish")
         if group == "release" and action in ("create", "edit") and len(words) > 2:
             texts.append(("<tag name>", words[2]))
         texts += [("<here-document>", b) for b in stdin]
@@ -1394,13 +1445,20 @@ def outward(cmd, cwd):
             if r is None:
                 continue
             (hits, note, what), publishes = r, False
+        if publishes == "nohead":
+            deny.append("devproc (P17): `gh pr create` without --head may push the current branch itself, "
+                        "outside the git push gate and its scan. Push the branch first (git push -u origin "
+                        "<branch>, on the owner's go), then run gh pr create --head <branch>.")
         if hits is None:
             ask.append("devproc (P8b privacy): privacy scan of `%s` could NOT run (%s); check it by hand."
                        % (what, note))
         elif hits:
             deny.append(privacy_deny("`%s`" % what, hits, note))
-        elif publishes:
-            ask.append("devproc (P17): `%s` publishes to a shared place without a push: it needs the "
+        elif publishes == "push":
+            ask.append("devproc (P17): `%s` changes a branch on GitHub, the same as a push: it needs the "
+                       "owner's explicit go, every time. Privacy scan of its text: clean (%s)." % (what, note))
+        elif publishes == "publish":
+            ask.append("devproc (P17): `%s` publishes or changes something on GitHub without a push: it needs the "
                        "owner's explicit go. Privacy scan of its text: clean (%s)." % (what, note))
     return deny, ask
 
@@ -1408,7 +1466,7 @@ def outward(cmd, cwd):
 def mcp_forge(tool, tin, cwd):
     """A GitHub/GitLab MCP tool that writes: scan every string it sends. None when not one."""
     parts = tool.split("__")
-    if len(parts) < 3 or not MCP_FORGE.search(parts[1]) or not MCP_WRITE.search(parts[-1]):
+    if len(parts) < 3 or not MCP_FORGE.search(parts[1]) or MCP_READ.search(parts[-1]):
         return None
     hits, note = text_scan("\n".join(json_strings(tin)), "<%s input>" % parts[-1], cwd)
     if hits is None:
@@ -1416,10 +1474,11 @@ def mcp_forge(tool, tin, cwd):
                 % (tool, note))
     if hits:
         return ("deny", privacy_deny("`%s`" % tool, hits, note))
-    if re.search(r"(?i)issue", parts[-1]) and re.search(r"(?i)create|write|open", parts[-1]):
-        return ("ask", "devproc (P17): `%s` opens an issue in a shared place: it needs the owner's "
-                       "explicit go. Privacy scan of its text: clean." % tool)
-    return None
+    if MCP_PUSH_WORDS & set(re.split(r"[_-]", parts[-1].lower())):
+        return ("ask", "devproc (P17): `%s` changes a branch or its files on the forge, the same as a push: "
+                       "it needs the owner's explicit go, every time. Privacy scan of its text: clean." % tool)
+    return ("ask", "devproc (P17): `%s` publishes or changes something on the forge: it needs the owner's "
+                   "explicit go. Privacy scan of its text: clean." % tool)
 
 
 # ---------------------------------------------------------------- hook

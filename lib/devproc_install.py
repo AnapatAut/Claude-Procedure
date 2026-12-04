@@ -110,6 +110,10 @@ def tree_hash(root):
     return h.hexdigest()
 
 
+# what to tell the owner after an install, upgrade or repair (tested with Claude Code 2.1.336)
+LOAD_HINT = ("Run /reload-plugins in open Claude Code sessions in this directory (or start a new session): it loads "
+             "the guard, skills and agent. The rule files load at the next session start.")
+
 def say(msg):
     """Print a line. A gone terminal (ssh dropped, `| head` closed) must not stop a run: on the
     first failed write (EIO, EPIPE), output goes to /dev/null and the run carries on."""
@@ -1254,7 +1258,7 @@ def cmd_install(target, apply):
     say("plan for %s" % target)
     plan.execute()
     if apply:
-        say("installed devproc %s in %s. Restart Claude Code sessions in this directory to load it." % (VERSION, target))
+        say("installed devproc %s in %s. %s" % (VERSION, target, LOAD_HINT))
     return 0
 
 
@@ -1444,6 +1448,7 @@ def cmd_upgrade(target, apply):
     base = previous(m)
     layout = base.get("layout", 1)
     phash = tree_hash(PLUGIN)
+    same_code = False  # set when the plugin is already at this version: nothing new to load
     if layout >= LAYOUT and base["version"] == VERSION and phash != base["pluginHash"]:
         raise Fail("this source's plugin changed since %s was installed here, but the version is still "
                    "%s. A version's code never changes: raise \"version\" in %s, then run --upgrade."
@@ -1473,6 +1478,7 @@ def cmd_upgrade(target, apply):
         name, new, m_new, tidy = converge_actions(plan, target, base, phash)
         if base["version"] == VERSION and not m.get("pending"):
             plan.note("plugin already at %s with the same code" % VERSION)
+            same_code = True
     else:
         # layout 1 -> 2: leave the shared marketplace, give this directory its own snapshot
         name = marketplace_name(target)
@@ -1505,10 +1511,12 @@ def cmd_upgrade(target, apply):
     task = open_task(target) if (layout < LAYOUT or base["version"] != VERSION or m.get("pending")) else None
     if task:
         plan.note("task %s is still open (no closed or parked Status line in its TASK.md). Running sessions "
-                  "keep the old rules and skills until restarted: close it (/devproc:close) or park it first, "
-                  "or restart its session after the upgrade" % task)
+                  "keep the old rules until their next start (/reload-plugins loads the new guard and skills, not "
+                  "rules): close it (/devproc:close) or park it first, or start its session again after the upgrade" % task)
     say("plan for %s" % target)
     plan.execute()
+    if plan.apply and not same_code:
+        say("upgraded devproc in %s to %s. %s" % (target, VERSION, LOAD_HINT))
     return 0
 
 
@@ -1551,6 +1559,8 @@ def cmd_repair(target, apply):
     tidy()
     say("plan for %s" % target)
     plan.execute()
+    if plan.apply:
+        say("repaired devproc %s in %s. %s" % (VERSION, target, LOAD_HINT))
     return 0
 
 

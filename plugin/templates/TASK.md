@@ -23,5 +23,5 @@ Each `TEMP-REMOVE` marker: file, reason, removed in which step. Empty before clo
 - Range:
 - Retry budget: 2 fix attempts per red check
 - Commits need a word: yes
-- Push: never without a go
+- Push or merge on GitHub: never without a go
 - Extra stops:

@@ -82,6 +82,17 @@ GitHub Issues:
 
 `/devproc:verify` runs `tracker.py verify`: the task's Ticket line must name items in `refFormat` (or say `none`), and every commit on the branch's own line since the baseline (first parents, not merges) must name one of them as a whole word, so `item 33` does not count for `item 3`. The baseline must be an ancestor of HEAD.
 
+## Pull requests (optional)
+
+Direct push to the default branch stays the default flow: devproc gates and scans it fully. A pull request can still be useful as a review record, for example to read a branch from another machine on GitHub before it lands. Use this flow:
+
+1. Push the branch on the owner's go: `git push -u origin <branch>`. The guard asks and scans the commits not yet on the remote.
+2. Open the PR with `gh pr create --head <branch> --title "<subject> (item N)" --body-file <file>`, on a proceed gate. Check the body first with `guard.py --scan-text <file>`. The guard asks; it refuses `gh pr create` without `--head`, because gh would then push the branch itself.
+3. Merge locally, never on GitHub: `git switch main && git merge --ff-only <branch>` (or `--no-ff`), then the gated `git push`. Everything that reaches the default branch is then scanned locally, the SHAs in item notes stay valid, and structure and behaviour commits stay apart. GitHub documents that it marks the PR merged when its commits reach the base branch.
+4. Delete the branch on a go: `git branch -d <branch>`, `git push origin --delete <branch>`.
+
+`gh pr merge` (and a merge through the API or an MCP tool) counts as a push: the guard asks every time. Keep the devproc-reviewer's reports local; a PR body may carry one scanned summary line. A free private repository cannot enforce a PR flow (no branch protection or rulesets), so it is a habit, not a lock.
+
 ## Safety of the installer
 
 - **What it writes:**
@@ -105,7 +116,9 @@ GitHub Issues:
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-04, version 0.2.11)
+## Test evidence (2026-12-04, version 0.2.12)
+
+0.2.12 asks on every gh command it does not know as read-only and on every forge MCP tool that is not a read; a merge or branch change on GitHub asks as a push; `gh pr create` without `--head` is refused; close comments and `--head` names are scanned. The hook fails closed (`"onFailure": "block"`). Tested live: a hook "ask" still prompts in `bypassPermissions` mode, and `/reload-plugins` loads an install or upgrade into a running session. On 0.2.12: guard self-test 291/291, guard mutants 119/119, smoke 9/9, tracker test 65/65, `tests/e2e-parallel.py` 0 failures (166 s), the serial `tests/installer-e2e.sh` 451/451 (1027 s), the kill sweep 0 failures. Details in DESIGN.md section 6.
 
 0.2.11 makes the installer tests fast: `tests/e2e-parallel.py` runs the e2e's checks as 53 independent units, one per CPU, with the real CLI (163 s on 8 CPUs, 0 failures); each installer mutant runs only the units of its check (all 112 caught in 711 s; hours before). The installer validates the marketplace once per install (that also validates its plugin) instead of the plugin and the marketplace apart. On 0.2.11: the serial `tests/installer-e2e.sh` 451/451 (995 s), the kill sweep, guard self-test 248/248, smoke 9/9, tracker test 65/65.
 
@@ -212,9 +225,9 @@ The 440 installer checks cover:
   - A remote never fetched, or a URL target, means the whole history is scanned.
   - A secret on another local branch also blocks the push. This is on purpose.
 - **False asks:** a commit message that mentions "git push" triggers an ask. This is on purpose: the guard errs toward asking.
-- **Headless `claude -p`:** there is no one to ask, so an "ask" becomes a refusal.
+- **Permission modes:** an "ask" still prompts in every interactive mode, `bypassPermissions` included (tested with Claude Code 2.1.336). In `dontAsk` mode and headless `claude -p` there is no one to ask, so an "ask" becomes a refusal. A "deny" blocks in every mode. A command you type yourself with `!` is not checked: hooks do not fire on it.
 - **DB guard:** it reads `-c`, `-f`, `<` and heredocs, and does not see SQL built at run time. MCP tools count as database tools by name.
-- **Hook timeout:** 150 s. If Claude Code kills the hook, the command falls back to normal permission rules.
+- **Hook failure blocks:** the hook has `"onFailure": "block"`. By the Claude Code docs (2.1.295 or later), a guard that times out (150 s), cannot start or prints bad JSON then blocks the command instead of letting it run. Tested: `claude plugin validate` accepts the field and rejects other values; a missing guard script makes `python3` exit 2, which Claude Code treats as a block even without the field. Not tested: a live timeout, and Claude Code before 2.1.336 (an older version may refuse the field). If `python3` is missing or broken, every Bash and MCP call is blocked until it is fixed. A bug inside the guard asks on the commands it guards (git, gh, push, DB) and lets others run. A session still running on a snapshot that an uninstall or a second upgrade removed cannot start the guard either, so every Bash and MCP call in it is blocked until `/reload-plugins` or a new session.
 
 ## Remove it
 
