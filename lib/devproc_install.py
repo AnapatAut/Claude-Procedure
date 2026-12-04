@@ -382,9 +382,9 @@ def preflight(target):
     if r.returncode != 1:
         raise Fail("smoke test did not fail on the mutant guard (exit %d): the test proves nothing" % r.returncode)
     say("  ok: smoke test fails on a mutant guard, as it must")
-    run(["claude", "plugin", "validate", PLUGIN])
+    # validating the marketplace validates the plugins it lists too (./plugin): one call, not two
     run(["claude", "plugin", "validate", SRC])
-    say("  ok: claude plugin validate (plugin, marketplace)")
+    say("  ok: claude plugin validate (marketplace and its plugin)")
     sl = os.path.join(target, SETTINGS_LOCAL)
     if os.path.exists(sl):
         try:

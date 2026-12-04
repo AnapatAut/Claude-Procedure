@@ -1,4 +1,4 @@
-# devproc: the general procedure as Claude Code config (design, 2026-12-03, version 0.2.10)
+# devproc: the general procedure as Claude Code config (design, 2026-12-04, version 0.2.11)
 
 Usage: `README.md`. The procedure it packages: `docs/PROCEDURE.md`.
 
@@ -141,7 +141,9 @@ Nothing is written to `~/.claude/settings.json` or `~/.claude/rules/`. Outside t
 - A project that already has its own procedure keeps it: rule `00-precedence.md` says the project's own procedure wins over this base.
 - Inside git, only the top level of the main checkout can be a target; a linked worktree points to its main checkout.
 
-## 6. Test evidence (2026-12-03, versions 0.2.2 to 0.2.10)
+## 6. Test evidence (2026-12-04, versions 0.2.2 to 0.2.11)
+
+0.2.11 speeds up the installer tests without changing what they prove. `tests/e2e-parallel.py` splits `tests/installer-e2e.sh` at the sections that use no variable and no file under `$T` that an earlier section set; each unit runs on its own temp dir, config and source copy, starts at the source version the serial run has there, and ends with the e2e's last section (nothing of devproc left in the registry). A missing CLI records file now counts as no records (a fresh unit has none yet). Installer mutants run only the units that hold their expected check, one per CPU; M59 now names the check that catches it first (the serial run fails there too). The installer calls `claude plugin validate` once per install, on the marketplace, which validates its plugin as well. Profile before: 1,071 s serial, 683 s of it in 1,689 CLI calls (no model use). Results: parallel e2e 163 s, all 112 mutants caught in 711 s, serial e2e 451/451 in 995 s, the kill sweep, guard self-test 248/248, smoke 9/9, tracker test 65/65.
 
 0.2.10 fixes the docs: gh-board 0.2.0's `note` always needs `--as` (it signs the note; without it, exit 2 and nothing posted), so the `postCommand` example ends with `"--as", "<session name>"`, the exact name of the folder's session, kept in the uncommitted `config.json`. An item owned by another session is still refused (exit 1) and posted by hand. Code unchanged apart from the version.
 

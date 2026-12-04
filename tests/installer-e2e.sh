@@ -8,7 +8,7 @@
 # and the run fails.
 #   E2E_FAIL_FAST=1 tests/installer-e2e.sh   stop at the first failed check (used by installer-mutants.py)
 set -euo pipefail
-REAL_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REAL_SRC="${E2E_REAL_SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"  # E2E_REAL_SRC: set by tests/e2e-parallel.py
 T="$(mktemp -d -t devproc-e2e-XXXXXX)"
 trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 # run against a throwaway copy, so the upgrade test can change the version
@@ -50,10 +50,12 @@ registered() { claude plugin marketplace list --json | python3 -I -c 'import jso
 reg_has() { registered | grep -q "^$1 "; }
 reg_lacks() { local r; r="$(registered)" || return 1; ! printf '%s\n' "$r" | grep -q "^$1 "; }
 mname() { printf 'devproc-%s' "$(printf %s "$(realpath "$1")" | sha256sum | cut -c1-8)"; }
-# devproc install records in the sandbox registry: "<id> <scope> <projectPath>" per line; fails if unreadable
+# devproc install records in the sandbox registry: "<id> <scope> <projectPath>" per line; fails if unreadable.
+# No records file yet (Claude Code writes it at the first plugin install) means no records.
 recs() { python3 -I -c '
 import json, sys
 import os
+if not os.path.exists(sys.argv[1]): sys.exit(0)
 for k, v in json.load(open(sys.argv[1])).get("plugins", {}).items():
     if k.startswith("devproc@"):
         for r in v: print(k, r.get("scope"), os.path.realpath(r["projectPath"]) if r.get("projectPath") else "")' "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"; }
@@ -62,7 +64,7 @@ lacks_rec() { local r; r="$(recs)" || return 1; ! printf '%s\n' "$r" | grep -qxF
 no_recs_at() { local r; r="$(recs)" || return 1; ! printf '%s\n' "$r" | grep -qF " local $(realpath -m "$1")" ; }
 no_recs() { local r; r="$(recs)" || return 1; test -z "$r"; }
 # a directory plus Claude Code's registry: what a dry run or a refusal must leave as it was
-state() { snap "$1"; registered || echo "registry unreadable $RANDOM$RANDOM"; recs 2>/dev/null || echo "no install records file"; }
+state() { snap "$1"; registered || echo "registry unreadable $RANDOM$RANDOM"; recs 2>/dev/null || echo "install records unreadable $RANDOM$RANDOM"; }
 list_lacks_dir() { local r; r="$(cd "$1" && claude plugin list --json)" || return 1; ! printf '%s' "$r" | grep -qF "\"$1\""; }
 # install.sh --apply $1 must exit 1 and print $2
 refused() { local rc; set +e; "$SRC/install.sh" --apply "$1" > "$T/refuse.log" 2>&1; rc=$?; set -e; [ "$rc" = 1 ] && grep -qF -- "$2" "$T/refuse.log"; }
@@ -90,6 +92,8 @@ wait_for() { for _ in $(seq 600); do [ -e "$1" ] && return 0; sleep 0.2; done; r
 # number of the first step in a plan (on stdin) whose description matches the ERE $1
 step_of() { grep -oE "\[[0-9]+/[0-9]+\] $1" | head -1 | sed 's/^\[\([0-9]*\)\/.*/\1/'; }
 
+mkdir -p "$T/fakebin"; real="$(command -v claude)"
+
 # ---- targets
 P1="$T/p1"; mkdir -p "$P1"; git -C "$P1" init -q
 P2="$T/p2"; mkdir -p "$P2"                       # not a git repo
@@ -99,7 +103,6 @@ cp "$SRC/plugin/templates/rules/00-precedence.md" "$P3/.claude/rules/devproc/00-
 echo '{"permissions":{"allow":["Bash(ls *)"]}}' > "$P3/.claude/settings.local.json"
 
 echo "== p1: dry run writes nothing"
-mkdir -p "$T/fakebin"; real="$(command -v claude)"
 before="$(state "$P1")"
 inst "$P1" > "$T/dry.log"
 check "dry run: output says dry run" grep -q "dry run only" "$T/dry.log"

@@ -105,7 +105,9 @@ GitHub Issues:
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-03, version 0.2.10)
+## Test evidence (2026-12-04, version 0.2.11)
+
+0.2.11 makes the installer tests fast: `tests/e2e-parallel.py` runs the e2e's checks as 53 independent units, one per CPU, with the real CLI (163 s on 8 CPUs, 0 failures); each installer mutant runs only the units of its check (all 112 caught in 711 s; hours before). The installer validates the marketplace once per install (that also validates its plugin) instead of the plugin and the marketplace apart. On 0.2.11: the serial `tests/installer-e2e.sh` 451/451 (995 s), the kill sweep, guard self-test 248/248, smoke 9/9, tracker test 65/65.
 
 0.2.10 fixes the gh-board post command in the docs: `note` needs `--as <session name>`, so the example carries it (0.2.9's example exited 2 and posted nothing). On 0.2.10: guard self-test 248/248, smoke 9/9, tracker test 65/65, the example passes `tracker.py check`, a sandbox install.
 

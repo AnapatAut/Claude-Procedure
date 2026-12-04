@@ -165,8 +165,9 @@ python3 -I tests/tracker-test.py plugin/scripts/tracker.py  # tracker link: ids,
 python3 -I tests/tracker-mutants.py                    # 33 planted defects in tracker.py, each must turn its test red
 python3 -I tests/smoke.py plugin/scripts/guard.py      # the installer's few cases, under a second (exit 1 on tests/mutant_noop.py)
 python3 -I tests/guard-mutants.py                      # 101 planted defects in the privacy and tracker-post checks, each must turn the self-test red
-tests/installer-e2e.sh                                 # sandbox CLAUDE_CONFIG_DIR + throwaway dirs, 451 checks (needs the v0.2.0 tag, or OLD_SRC)
+python3 -I tests/e2e-parallel.py                       # the e2e below as 53 independent units, one per CPU, real CLI (about 3 min on 8 CPUs)
+tests/installer-e2e.sh                                 # the same checks in one serial run: sandbox CLAUDE_CONFIG_DIR + throwaway dirs, 451 checks (about 18 min; before a release; needs the v0.2.0 tag, or OLD_SRC)
 tests/installer-killsweep.sh                           # SIGKILL before every step of install, upgrade, uninstall: 190 checks
-tests/installer-mutants.py -j 4 --changed              # mutants on installer lines changed since the last tag (minutes)
-tests/installer-mutants.py -j 4                        # all 112 mutants, each caught by its own check (hours; before a major release)
+python3 -I tests/installer-mutants.py --changed        # mutants on installer lines changed since the last tag, each runs only the e2e units of its check
+python3 -I tests/installer-mutants.py                  # all 112 mutants, one per CPU (about 12 min on 8 CPUs; before a release)
 ```

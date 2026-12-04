@@ -198,7 +198,7 @@ MUTANTS = {
         'broken .git file: status exit 4, names the git error'),
     'M59-adopt-marked-lines': (' or rel(p) in mine or rel(p) in theirs]',
         ' or rel(p) in theirs]',
-        'reinstall: after the last uninstall the exclude file is as before the first install'),
+        "reinstall: its kept lines are devproc's own again (no kept marker left)"),
     'M60-first-interrupt-waits': ('    if INTERRUPTS["n"] > 1:',
         '    if INTERRUPTS["n"] > 0:',
         'SIGHUP: exit 3, stopped before the next step'),
@@ -382,10 +382,21 @@ def expected_check(name):
     return c[len(SWEEP):] if c.startswith(SWEEP) else c
 
 
-def run_e2e(src, env, log, script="installer-e2e.sh"):
+PARALLEL = "e2e-parallel.py"  # the e2e as independent units: a mutant runs only the units of its check
+
+
+def run_e2e(src, env, log, script="installer-e2e.sh", args=()):
     with open(log, "w") as f:
-        return subprocess.run([os.path.join(src, "tests", script)], stdin=subprocess.DEVNULL,
-                              stdout=f, stderr=subprocess.STDOUT, env=env).returncode
+        return subprocess.run([sys.executable, "-I", os.path.join(src, "tests", script)] + list(args)
+                              if script.endswith(".py") else [os.path.join(src, "tests", script)],
+                              stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, env=env).returncode
+
+
+def run_mutant(src, env, log, name):
+    """A sweep mutant runs the kill sweep; any other runs the e2e units that hold its expected check."""
+    if script_for(name) != "installer-e2e.sh":
+        return run_e2e(src, env, log, script_for(name))
+    return run_e2e(src, env, log, PARALLEL, ["-j", "1", "--unit-of", expected_check(name)])
 
 
 def first_bad(log):
@@ -490,7 +501,7 @@ USAGE = "usage: tests/installer-mutants.py [-j N] [--changed[=REF]] [--rerun-bas
 
 
 def main(argv):
-    jobs, ref, rerun, picked = 4, None, False, []
+    jobs, ref, rerun, picked = os.cpu_count() or 2, None, False, []
     it = iter(argv)
     for a in it:
         if a == "-j":
@@ -563,13 +574,20 @@ def main(argv):
     base_env.pop("E2E_FAIL_FAST")
     key = base_key(base, env.get("OLD_SRC"))
     done = set() if rerun else set(load_cache().get(key, []))
-    for script in sorted({script_for(n) for n in names} | {"installer-e2e.sh"}):
+    for n in names:  # every e2e mutant's check must be in a unit, or its run proves nothing
+        if script_for(n) == "installer-e2e.sh":
+            r = subprocess.run([sys.executable, "-I", os.path.join(base, "tests", PARALLEL), "--holds",
+                                expected_check(n)], capture_output=True, text=True)
+            if r.returncode != 0:
+                print("%s: no e2e unit holds its expected check %r: update the mutant" % (n, expected_check(n)))
+                return 2
+    for script in sorted({script_for(n) for n in names} - {"installer-e2e.sh"} | {PARALLEL}):
         if script in done:
             print("unmutated %s: passed before on identical inputs, skipped (--rerun-base runs it)" % script,
                   flush=True)
             continue
         log = os.path.join(work, "base-%s.log" % script)
-        if run_e2e(base, base_env, log, script) != 0:
+        if run_e2e(base, base_env, log, script, ["-j", str(jobs)] if script == PARALLEL else []) != 0:
             print("the unmutated %s run FAILED (%s); see %s" % (script, first_bad(log), work))
             return 1
         done.add(script)
@@ -577,7 +595,7 @@ def main(argv):
     print("unmutated run passed; %d mutant(s), %d at a time" % (len(names), jobs), flush=True)
     survived = []
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-        futs = {pool.submit(run_e2e, os.path.join(work, n), env, os.path.join(work, n + ".log"), script_for(n)): n
+        futs = {pool.submit(run_mutant, os.path.join(work, n), env, os.path.join(work, n + ".log"), n): n
                 for n in names}
         for fut in concurrent.futures.as_completed(futs):
             n = futs[fut]
