@@ -59,6 +59,9 @@ def main(argv):
         LOOSE = project(tmp, "loose", {"kind": "github-project", "idPattern": "[-a-z0-9]+"})
         ANY = project(tmp, "any", {"kind": "github-project", "idPattern": ".+"})
         FAIL = project(tmp, "fail", {"kind": "github-project", "readCommand": [py, fake, "7", "{id}"]})
+        GHI = project(tmp, "ghi", {"kind": "github-issues"})
+        SUF = project(tmp, "suf", {"kind": "github-project", "refFormat": "[{id}]"})
+        SUFL = project(tmp, "sufl", {"kind": "github-project", "refFormat": "[{id}]", "idPattern": "[-a-z0-9]+"})
         bads = {  # name: (tracker block, raw file text, the message that must name the problem)
             "bad-comma": ({"kind": "jira", "refFormat": "item {id}, x"}, None, "cannot hold a comma"),
             "bad-none-extra": ({"kind": "none", "readCommand": ["x", "{id}"]}, None, "kind none takes no other key"),
@@ -110,6 +113,8 @@ def main(argv):
         tmix = task("tmix.md", "- Ticket: item 3, item x")
         tmiss = task("tmiss.md", "")
         tbold = task("tbold.md", "- Ticket: item 3")
+        tdouble = task("tdouble.md", "- Ticket: item item 3")
+        tdhash = task("tdhash.md", "- Ticket: ##3")
 
         def calls():
             if not os.path.exists(rec):
@@ -140,6 +145,28 @@ def main(argv):
             ("ref jira key", JIRA, ["ref", "AB-12"], 0, "AB-12", None),
             ("ref jira lower refused", JIRA, ["ref", "ab-12"], 1, "not an id", None),
             ("subject 3,4", P, ["subject", "3,4"], 0, "(item 3, item 4)", None),
+            # an id written the way the tracker names items is its bare id (item 32)
+            ("ref \"item 9\"", P, ["ref", "item 9"], 0, "=item 9\n", None),
+            ("ref item 9 as two words", P, ["ref", "item", "9"], 0, "=item 9\n", None),
+            ("ref \"item 9, item 10\"", P, ["ref", "item 9, item 10"], 0, "=item 9, item 10\n", None),
+            ("ref \"item 9 item 10\"", P, ["ref", "item 9 item 10"], 0, "=item 9, item 10\n", None),
+            ("ref \"item 9,10\"", P, ["ref", "item 9,10"], 0, "=item 9, item 10\n", None),
+            ("ref \"item  9\" (two spaces)", P, ["ref", "item  9"], 0, "=item 9\n", None),
+            ("ref \"item x\" refused", P, ["ref", "item x"], 1, "not an id of ID (idPattern ^[0-9]+$): x", None),
+            ("ref \"item\" alone refused", P, ["ref", "item"], 1, "not an id", None),
+            ("ref \"item9\" refused", P, ["ref", "item9"], 1, "not an id", None),
+            ("ref \"item -1\" refused", P, ["ref", "item -1"], 1, "not an id", None),
+            ("ref another tracker's form refused", P, ["ref", "#9"], 1, "not an id", None),
+            ("ref github-issues \"#9\"", GHI, ["ref", "#9"], 0, "=#9\n", None),
+            ("ref github-issues 9", GHI, ["ref", "9"], 0, "=#9\n", None),
+            ("ref github-issues \"item 9\" refused", GHI, ["ref", "item 9"], 1, "not an id", None),
+            ("ref refFormat with a suffix", SUF, ["ref", "[9], 10"], 0, "=[9], [10]\n", None),
+            ("ref suffix form around two ids refused", SUF, ["ref", "[9 10]"], 1, "not an id", None),
+            ("ref suffix must end the word", SUFL, ["ref", "[9]x"], 1, "not an id", None),
+            ("ref prefix inside a word is not stripped", LOOSE, ["ref", "xitem 9"], 0, "=item xitem, item 9\n", None),
+            ("ref jira key unchanged", JIRA, ["ref", "AB-12, AB-13"], 0, "=AB-12, AB-13\n", None),
+            ("subject \"item 32\"", P, ["subject", "item 32"], 0, "=(item 32)\n", None),
+            ("read \"item 3\" runs with the bare id", P, ["read", "item 3"], 0, "", [["0", "show", "3"]]),
             ("ref on kind none", NONE, ["ref", "3"], 3, "tasks link no items", None),
             ("read runs the word list", P, ["read", "3"], 0, "", [["0", "show", "3"]]),
             ("read two ids refused", P, ["read", "3,4"], 2, "one id", []),
@@ -156,6 +183,9 @@ def main(argv):
             ("verify: Ticket none", P, ["verify", tnone], 0, "Ticket: none", None),
             ("verify: raw ids refused", P, ["verify", traw], 1, "not in refFormat", None),
             ("verify: bad id in line", P, ["verify", tmix], 1, "not an id", None),
+            ("verify: \"item item 3\" refused", P, ["verify", tdouble], 1, "twice: item 3", None),
+            ("verify: \"##3\" refused (github-issues)", GHI, ["verify", tdhash], 1, "twice: #3", None),
+            ("verify: \"item 3\" still read", P, ["verify", tbold], 0, "Ticket: item 3", None),
             ("verify: no Ticket line", P, ["verify", tmiss], 1, "no \"- Ticket:\" line", None),
             ("verify: one item, a subject without it", P, ["verify", tbold, base], 1, "name no item", None),
             ("verify: a subject without the ref", P, ["verify", t34, base], 1, "1 of 2 commit(s)", None),

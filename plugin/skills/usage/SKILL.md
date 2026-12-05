@@ -1,0 +1,66 @@
+---
+name: usage
+description: How to use devproc exactly - every slash command with who runs it (owner or agent), its arguments and an example, the devproc command, the choice prompts devproc reads (Mode, Push), and what to do after an install or upgrade. Read it before running or suggesting a devproc command, and again after devproc was installed or upgraded.
+---
+
+# How to use devproc
+
+The rules in `.claude/rules/devproc/` say what to do; this page says how to call each part. Both can change between devproc versions: after an install or upgrade, read this page and the rules again.
+
+## Slash commands
+
+Owner-only commands cannot be run by the agent (the skill refuses the agent's call). When one is needed, tell the owner the exact line to type.
+
+| Command | Who runs it | Arguments | Example | What it does |
+|---|---|---|---|---|
+| `/devproc:start` | owner only | `<task-slug> [Light\|Standard\|Heavy] [ticket ids, e.g. 3,4]` | `/devproc:start gate0-inputs Light 9` | opens a task: checks the ids with the tracker, creates `.claude/devproc/tasks/<date>-<slug>/` (`TASK.md`, `DECISIONS.md`, `run/`), writes `CURRENT`, asks the Mode question. While another task is open it asks to close or park that one first |
+| `/devproc:mode` | owner only | `[step-gated\|autonomous\|unattended]` | `/devproc:mode autonomous` | changes the open task's mode at any time; asks the mandate first when autonomous or unattended needs one |
+| `/devproc:close` | owner only | `[ticket id]` (default: the task's Ticket line) | `/devproc:close` | drafts the close note (what shipped, evidence, corrections, still open) from command output, scans it, posts it on the owner's go, and marks the task closed on the owner's word. Never sets a tracker item to Done |
+| `/devproc:feedback` | owner only | none | `/devproc:feedback` | prints the feedback log as one paste-ready block (see Feedback below); sends nothing |
+| `/devproc:baseline` | agent | `capture <label> -- <command> \| compare <label>` | `/devproc:baseline capture api -- curl -s http://localhost:8000/health` | `capture`: saves a command's output before the first edit (never replaced); `compare`: runs it again after the change and diffs; each difference needs an Expected-changes row |
+| `/devproc:verify` | agent | none | `/devproc:verify` | runs the project's typecheck, test, lint and build commands, `git status`, the leak and privacy scans and the tracker link check; raw output and `checks.tsv` go to the task's `run/`. Last thing before every presentation |
+| `/devproc:decision` | agent | `<short question or change>` | `/devproc:decision keep the old CSV column order?` | asks the owner with the choice prompt (Recommended first) and records the answer in `DECISIONS.md`: a ruling `D-nn`, an Expected-changes row, or a gate line |
+| `/devproc:mistake` | agent | `<what happened>` | `/devproc:mistake claimed 12 tests, the run showed 11` | logs the mistake in `MISTAKES.md` under a rule and applies the ladder: a first repeat adds a checklist line or a check, a second needs the owner's written acknowledgement |
+| `/devproc:present` | agent | none | `/devproc:present` | ends a step in the fixed format: diff, checks with exit codes, mistakes, SAFE / CORRECT / SECURE, test steps, decisions with a Recommended option, out-of-scope finds; then the choice prompts |
+| `/devproc:usage` | agent or owner | none | `/devproc:usage` | this page |
+
+- **Task slug**: short, lowercase, words joined by `-` (`fix-login-redirect`). The task folder is `<today>-<slug>`; with unattended mode the branch is the slug.
+- **Ticket ids**: the tracker's bare ids, comma-separated: `9`, `3,4`, `AB-12`. The tracker's own form (`item 9`, `#9`) is read as the same id. Never use an Order or row number. `none` links no item.
+- **Profile**: Light (bug fix, copy or config change), Standard (feature, API change, refactor in one service), Heavy (DB or backend swap, migration, large refactor, release to prod). It only moves up.
+- The independent reviewer is an agent, `devproc-reviewer` (Standard and Heavy: on the exact diff before a commit or push is recommended, and again after every fix round).
+
+## The `devproc` command
+
+On the session's PATH once the plugin is loaded. The agent may run all of these; the guard asks the owner on `ship`, `push` and `pr`.
+
+| Command | What it does |
+|---|---|
+| `devproc status` | the current task's mode, and who switched it on, when |
+| `devproc pause "<reason>"` | from autonomous or unattended straight to step-gated (never up); tell the owner why |
+| `devproc ship --title T --body-file F [--base B] [--draft] [--dry-run]` | unattended end: push the task branch, then open its pull request; one ask |
+| `devproc push [--dry-run]` | push the task branch only (asks) |
+| `devproc pr --title T --body-file F [--base B] [--draft] [--dry-run]` | open the pull request only (asks) |
+
+`devproc-unattended` is the old name of the same command.
+
+## Choice prompts devproc reads
+
+A hook reads the owner's click. A typed answer (the free-text field) is never read as a switch or a go: ask again.
+
+- **Mode** (header exactly `Mode`; labels exactly `Step-gated (devproc)`, `Autonomous (devproc)`, `Unattended (devproc)`): switches the current task's mode. Autonomous and unattended need the mandate in `TASK.md` first (range, retry budget, extra stops). `/devproc:mode` asks those questions before the Mode question. `/devproc:start` asks the Mode question first: when the owner picks autonomous or unattended and the Range is empty, the hook refuses the pick; then ask the mandate questions and the Mode question once more, saying why (the first pick was refused only for the missing mandate). Never write `.claude/devproc/UNATTENDED`, `AUTONOMOUS`, `PAUSED` or `PUSHPASS` yourself; the guard refuses even a command that names them.
+- **Push** (header exactly `Push`; the question carries one line `devproc push: <remote> <ref>=<sha> ...`, each sha as `git rev-parse <ref>` prints it now; options `Push (devproc)` and `Not yet`): on `Push (devproc)` the hook gives a one-time pass for 10 minutes; then run exactly the `git push <remote> <ref> ...` its note names, plain and alone. Details: skill `/devproc:decision`.
+
+## Feedback about devproc itself
+
+Off by default. The owner turns it on in `.claude/devproc/config.json`: `"feedback": {"enabled": true}` (`"file"` sets the log, default `.claude/devproc/FEEDBACK.md`).
+
+- When it is on, the agent adds an entry when its trigger shows up, never in a batch at the end: a mistake logged, the owner frustrated, a reviewer catch, a rule that cost more than it gave, something that worked well.
+- Entry format: `F-nn [gap|friction|works] <title> - <date>`, then What / Why / Suggestion, with evidence ids (`A-nnn`, `D-nn`). No local paths, host names or user data.
+- `/devproc:feedback` (owner only) merges duplicates, sorts by tag, scans the block for private data and prints it. Nothing is sent anywhere: the owner decides whether to share it.
+
+## After an install or upgrade
+
+- `/reload-plugins` in an open session loads the new guard, hooks, skills and agent.
+- The rule files load at session start, `/clear` and compaction: start a new session, or read `.claude/rules/devproc/` again.
+- The first session start after a version change says so once; then read this page and the rules again.
+- `install.sh --status <dir>` shows the installed version and which rule files the project changed (an upgrade keeps those and prints a diff hint).

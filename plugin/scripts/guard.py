@@ -45,11 +45,12 @@ import re
 import shlex
 import socket
 import shutil
+import stat
 import subprocess
 import sys
 import time
 
-VERSION = "0.2.17"
+VERSION = "0.2.18"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -2079,21 +2080,73 @@ FOREIGN_FAILED = ("devproc: the check for PermissionRequest hooks could NOT run 
                   "for calls devproc's guard asks the owner about. Tell the owner now, once.")
 
 
+SESSION_VERSION = "session-version"  # in .claude/devproc/: the devproc version the last session start here saw
+VERSION_NOTE = ("devproc is now %s (%s): before devproc work, read the skill /devproc:usage (how to use each "
+                "command) and re-read the rules in .claude/rules/devproc/; both can change between versions. Tell "
+                "the owner in one line.")
+
+
+def version_note(dp):
+    """Once per devproc version per folder (item 32): the note to read the usage guide and the rules again, or None.
+    Records the version after saying it; a failure to read or record it is said, never fatal."""
+    p = os.path.join(dp, SESSION_VERSION)
+    try:  # a regular file only: a link is not followed (its target's text stays out), a FIFO cannot hang the start
+        fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(0, "not a regular file")
+            with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
+                fd = None
+                old = re.sub(r"[^0-9A-Za-z.+-]", "", f.read(200))[:40] or "unknown (an empty or unreadable record)"
+        finally:
+            if fd is not None:
+                os.close(fd)
+    except FileNotFoundError:
+        old = None
+    except OSError as e:
+        old = "unknown: %s could not be read, %s" % (SESSION_VERSION, e.strerror or "a link or not a regular file")
+    if old == VERSION:
+        return None
+    note = VERSION_NOTE % (VERSION, "was %s" % old if old else "first session here since install")
+    import tempfile  # here, not at the top: only a session start needs it, every tool call loads this file
+    try:  # a new file renamed over the path: a link there is replaced, never followed. The temp name ends like
+        # the installer's own temp files, so an uninstall after a killed start removes it as a temp file
+        fd, tmp = tempfile.mkstemp(prefix=".session-version.", suffix=".devproc-tmp", dir=dp)
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(VERSION + "\n")
+            os.replace(tmp, p)
+        except BaseException:
+            os.unlink(tmp)
+            raise
+    except OSError as e:
+        note += " (could not record that this was said: %s; the note comes again at the next start)" % e.strerror
+    return note
+
+
 def session_start_main():
+    notes, dp = [], None
     try:
         event = json.loads(sys.stdin.read() or "{}")
         cwd = (event.get("cwd") if isinstance(event, dict) else None) or os.getcwd()
         dp = devproc_dir_up(cwd)
         if not dp:
             return 0
-        note = None
         found = foreign_permission_hooks(os.path.dirname(os.path.dirname(dp)))
         if found:
-            note = FOREIGN_NOTE % "; ".join(found)
+            notes.append(FOREIGN_NOTE % "; ".join(found))
     except Exception as e:
-        note = FOREIGN_FAILED % str(e)[:200]
-    if note:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}))
+        notes.append(FOREIGN_FAILED % str(e)[:200])
+    if dp:
+        try:
+            n = version_note(dp)
+            if n:
+                notes.append(n)
+        except Exception as e:
+            notes.append("devproc: the version check at session start could not run (%s)." % str(e)[:200])
+    if notes:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                                 "additionalContext": "\n".join(notes)}}))
     return 0
 
 
@@ -2260,7 +2313,8 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     if a[:1] == ["--version"]:
         print(VERSION); sys.exit(0)
-    if a == ["--session-start"]:  # the SessionStart hook: a note when another PermissionRequest hook is registered
+    if a == ["--session-start"]:  # the SessionStart hook: a note when another PermissionRequest hook is registered,
+        # and once per devproc version the note to read /devproc:usage and the rules again
         sys.exit(session_start_main())
     if len(a) == 2 and a[0] == "--foreign-permission-hooks":
         try:

@@ -18,9 +18,9 @@ Requirements: `python3` 3.8 or later, `git`, and the Claude Code CLI. Tested on 
 | Plugin `devproc@devproc-<id>` (local scope) | read-only snapshot `<dir>/.claude/devproc/dist/<version>/`, enabled in `<dir>/.claude/settings.local.json` | hook + skills + reviewer agent, for this directory only. Sessions load this snapshot, never the clone |
 | Hook (PreToolUse) | plugin | see below |
 | Hook (PostToolUse on AskUserQuestion) | plugin | reads the owner's real answer to the `Mode` question (`/devproc:start`, `/devproc:mode`, or the agent's restore question after a pause): "Step-gated (devproc)", "Autonomous (devproc)" or "Unattended (devproc)" sets the mode (since 0.2.16; unattended since 0.2.14); "Push (devproc)" for a `Push` question writes a one-time push pass (since 0.2.17) |
-| Hook (SessionStart) | plugin | tells the agent when a PermissionRequest hook is registered (devproc has none), so it warns the owner: such a hook can answer the guard's asks (since 0.2.16) |
-| Command `devproc status\|pause\|ship\|push\|pr` | plugin `bin/` | the mode's status; `pause "<reason>"` switches to step-gated (the agent may run it); `ship`, `push`, `pr` for unattended mode. `devproc-unattended` is the old name, kept since 0.2.16 (still there in 0.2.17); its `on` and `off` were removed |
-| Skills | plugin | `/devproc:start`, `mode`, `baseline`, `verify`, `decision`, `mistake`, `present`, `close`, `feedback`; `start`, `mode`, `close` and `feedback` only the owner can run |
+| Hook (SessionStart) | plugin | tells the agent when a PermissionRequest hook is registered (devproc has none), so it warns the owner: such a hook can answer the guard's asks (since 0.2.16); once per devproc version per folder, tells it to read `/devproc:usage` and the rules again (`.claude/devproc/session-version` records the version it said; since 0.2.18) |
+| Command `devproc status\|pause\|ship\|push\|pr` | plugin `bin/` | the mode's status; `pause "<reason>"` switches to step-gated (the agent may run it); `ship`, `push`, `pr` for unattended mode. `devproc-unattended` is the old name, kept since 0.2.16 (still there in 0.2.18); its `on` and `off` were removed |
+| Skills | plugin | `/devproc:start`, `mode`, `baseline`, `verify`, `decision`, `mistake`, `present`, `close`, `feedback`, `usage`; `start`, `mode`, `close` and `feedback` only the owner can run. `usage` (since 0.2.18) is the guide: each command, who runs it, its exact arguments, what it does, the choice prompts devproc reads, the feedback log ([docs/04-usage.md](docs/04-usage.md)) |
 | Agent | plugin | `devproc-reviewer`: fresh-context review, read-only by instruction (it has Bash) |
 
 What the hook does:
@@ -78,7 +78,7 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
 ```
 
 - `<dir>` in a git repo must be the **top level of the main checkout**: Claude Code keeps local plugin settings there. A subdirectory or a linked worktree is refused, and the message names the right directory.
-- After an install, upgrade or repair, run `/reload-plugins` in open Claude Code sessions in `<dir>` (or start a new session): it loads the guard, skills and agent. The rule files load at the next session start.
+- After an install, upgrade or repair, the installer ends with what to tell open Claude Code sessions in `<dir>`: run `/reload-plugins` (it loads the guard, hooks, skills and agent); the rule files load at session start, `/clear` or compaction; read the skill `/devproc:usage`. The next session start in `<dir>` says once that the version changed (since 0.2.18).
 - Each installed directory runs **its own read-only snapshot** of the plugin, `<dir>/.claude/devproc/dist/<version>/`, registered as a marketplace of its own (`devproc-<id>`). Editing or pulling the clone changes no installed directory, and directories can be on different versions.
 - **A version's code never changes.** After any change under `plugin/`, raise `version` in `plugin/.claude-plugin/plugin.json`, then run `install.sh --upgrade --apply <dir>` per directory. An upgrade from a changed source with the same version is refused.
 - Moved or copied a project folder? `--status` reports it and `--repair` fixes it (or `--upgrade`, when the source is at a newer version: it fixes the same problems). The folder gets a marketplace named for its new place; the original is not touched. Until the repair, a session in a moved folder runs without devproc, and a session in a copy loads the original's snapshot.
@@ -169,16 +169,17 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
 ## Tests
 
 ```bash
-python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 494 cases, exit 0
+python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 509 cases, exit 0
 python3 -I tests/selftest.py tests/mutant_noop.py      # must exit 1
 python3 -I tests/tracker-test.py plugin/scripts/tracker.py  # tracker link: ids, refs, commands, Ticket line, commit subjects
 python3 -I tests/unattended-test.py                    # modes: the Mode and Push answer hook, pause, status, push, pr and ship: 82 cases (--mutants: 61 planted defects, each must turn it red)
-python3 -I tests/tracker-mutants.py                    # 33 planted defects in tracker.py, each must turn its test red
+python3 -I tests/tracker-mutants.py                    # 40 planted defects in tracker.py, each must turn its test red
+python3 -I tests/usage-test.py                         # the usage guide (skill usage) against the plugin's skills, devproc subcommands and prompt labels, a "what it does" text and example per command, the feedback section, plus 12 planted changes it must report
 python3 -I tests/smoke.py plugin/scripts/guard.py      # the installer's few cases, under a second (exit 1 on tests/mutant_noop.py)
-python3 -I tests/guard-mutants.py                      # 232 planted defects in the privacy, gh, task, tracker-post, modes, push-pass, PermissionRequest-warning and commit-gate checks, each must turn the self-test red
+python3 -I tests/guard-mutants.py                      # 246 planted defects in the privacy, gh, task, tracker-post, modes, push-pass, PermissionRequest-warning, session-start version note and commit-gate checks, each must turn the self-test red
 python3 -I tests/e2e-parallel.py                       # the e2e below as 53 independent units, one per CPU, real CLI (about 3 min on 8 CPUs)
-tests/installer-e2e.sh                                 # the same checks in one serial run: sandbox CLAUDE_CONFIG_DIR + throwaway dirs, 451 checks (about 18 min; before a release; needs the v0.2.0 tag, or OLD_SRC)
+tests/installer-e2e.sh                                 # the same checks in one serial run: sandbox CLAUDE_CONFIG_DIR + throwaway dirs (about 18 min; before a release; needs the v0.2.0 tag, or OLD_SRC)
 tests/installer-killsweep.sh                           # SIGKILL before every step of install, upgrade, uninstall: 190 checks
 python3 -I tests/installer-mutants.py --changed        # mutants on installer lines changed since the last tag, each runs only the e2e units of its check
-python3 -I tests/installer-mutants.py                  # all 112 mutants, one per CPU (about 12 min on 8 CPUs; before a release)
+python3 -I tests/installer-mutants.py                  # all 118 mutants, one per CPU (about 12 min on 8 CPUs; before a release)
 ```

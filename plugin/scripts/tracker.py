@@ -113,8 +113,17 @@ def validate(t):
     return out
 
 
+def bare(t, text):
+    """Ids written the way this tracker names items ("item 9" for "item {id}", "#9" for "#{id}")
+    become bare ids; the rest stays as it is, for the idPattern check."""
+    pre, post = t["refFormat"].split("{id}")
+    def lit(s):  # a space in refFormat matches any run of spaces
+        return r"\s+".join(re.escape(w) for w in s.split(" "))
+    return re.sub(r"(?<![^\s,])" + lit(pre) + r"([^\s,]+?)" + lit(post) + r"(?=$|[\s,])", r"\1", text)
+
+
 def ids_of(t, args):
-    ids = [p for a in args for p in re.split(r"[,\s]+", a) if p]
+    ids = [p for p in re.split(r"[,\s]+", bare(t, " ".join(args))) if p]
     if not ids:
         raise Bad("give at least one id")
     bad = [i for i in ids if i.startswith("-") or "{" in i or "}" in i or not t["_id"].fullmatch(i)]
@@ -171,6 +180,10 @@ def parse_ticket_line(t, path):
         if not (part.startswith(pre) and part.endswith(post) and len(part) > len(pre) + len(post)):
             raise ValueError("Ticket part %r is not in refFormat %r" % (part, t["refFormat"]))
         ids.append(part[len(pre):len(part) - len(post)])
+    # each id as written must be an id: ids_of would also read "item 9" as 9, so "item item 9" would pass
+    if [i for i in ids if bare(t, i) != i]:
+        raise ValueError("Ticket part names an id in refFormat %r twice: %s"
+                         % (t["refFormat"], ", ".join(i for i in ids if bare(t, i) != i)))
     ids_of(t, ids)
     return ids
 

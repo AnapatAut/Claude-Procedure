@@ -48,6 +48,7 @@ Three more skills cover the rest of the procedure:
       manifest.json       what devproc installed, with hashes (used by status, upgrade, repair, uninstall)
       dist/<version>/     read-only plugin snapshot: what Claude Code loads in this directory
       CURRENT             name of the active task folder
+      session-version     the devproc version the last session start here saw (since 0.2.18; removed by uninstall)
       tasks/<date>-<slug>/ TASK.md  DECISIONS.md  run/
     settings.local.json   registers the snapshot as this directory's marketplace and enables the plugin, for this directory only
 ```
@@ -68,7 +69,7 @@ After that:
 
 | File | Says |
 |---|---|
-| `00-precedence.md` | which document wins on a conflict; facts come from commands, not memory; evidence lives in `run/`; a check must be proven able to fail |
+| `00-precedence.md` | which document wins on a conflict; how to use devproc is in the skill `/devproc:usage` (since 0.2.18); facts come from commands, not memory; evidence lives in `run/`; a check must be proven able to fail |
 | `10-modes.md` | step-gated by default; every owner question asked with the host's choice prompt, one at a time, the best clean and safe option first and marked (Recommended); modes govern step gates, questions and decisions, never Claude Code's permission mode; only the owner sets a mode, with a click in the `Mode` choice prompt (`/devproc:start` or `/devproc:mode`, at any time); the agent may only switch down (`devproc pause "<reason>"`) and then asks the Mode question once to restore; autonomous runs only under a written mandate (step gates inside it skipped, questions and decisions still asked); unattended runs (only the owner's switch; the whole task without asks on its one branch, the Recommended option auto-taken and recorded, the four hard stops still asked, a commit only after a clean verify, push and pull request asked once together with `ship`; ends with the task); the 7-item stop list; work in a task (the hook asks on a commit with none open); one task at a time (close or park the open one first); the presentation format |
 | `20-safety.md` | push only on a go; staged paths explicit; DB read-only by default; protection only grows (no deleting tests to go green); privacy: what never leaves the machine, made-up values instead, the private-names list |
 | `30-work.md` | baseline before the edit; differences need a DECISIONS row; the re-verify list; the mistake ladder; how decisions are recorded; browsers: each session its own, closed when done |
@@ -131,6 +132,10 @@ CLI scans, exit 0 clean, 1 hit, 2 could not run:
 ## Other PermissionRequest hooks (since 0.2.16)
 
 In an interactive session, a PermissionRequest hook's "allow" also answers the prompt of a guard "ask", push included (probed live with Claude Code 2.1.337). devproc registers no such hook. `guard.py --foreign-permission-hooks DIR` lists the ones registered in user, project, local and managed settings and in enabled plugins: exit 0 none, 1 found, 2 a file could not be read. `install.sh --status` prints a WARNING line for each, and a SessionStart hook (`guard.py --session-start`) has the agent tell the owner at the start of a session.
+
+## After an install or upgrade (since 0.2.18)
+
+The same SessionStart hook compares the plugin's version with `.claude/devproc/session-version`. When they differ, or the file is missing (the first session after an install), it tells the agent once to read the skill `/devproc:usage` and the rules again, then records the version. It runs once per session start (also on `/clear`, resume and compaction), never per tool call. A session that only runs `/reload-plugins` gets no session start: the installer's last lines say what to tell open sessions.
 
 ## The reviewer agent
 

@@ -1312,15 +1312,94 @@ def main():
         extra += 1
         print("%s  %-26s want=exit%d got=exit%d %s" % ("ok " if ok else "BAD", "foreign hooks: " + label, want,
                                                       r.returncode, "" if ok else r.stdout[:200]))
+    def start(env, proj):
+        return subprocess.run([sys.executable, "-I", GUARD, "--session-start"], capture_output=True, text=True,
+                              env=env, input=json.dumps({"hook_event_name": "SessionStart", "cwd": proj}), timeout=60)
     for label, (env, proj), want in (("session start: foreign hook noted", fh_case("b"), "another PermissionRequest"),
                                      ("session start: none, silent", fh_case("a"), ""),
                                      ("session start: a failed check is said", fh_case("i"), "could NOT run")):
-        r = subprocess.run([sys.executable, "-I", GUARD, "--session-start"], capture_output=True, text=True,
-                           env=env, input=json.dumps({"hook_event_name": "SessionStart", "cwd": proj}), timeout=60)
+        start(env, proj)  # the first start in a folder also says the version once (item 32): not what these cases check
+        r = start(env, proj)
         ok = r.returncode == 0 and ((want in r.stdout and '"SessionStart"' in r.stdout) if want else r.stdout == "")
         bad += not ok
         extra += 1
         print("%s  %-26s %s" % ("ok " if ok else "BAD", label, "" if ok else r.stdout[:200]))
+
+    # item 32: once per devproc version per folder, the note to read /devproc:usage and the rules again
+    def vcase(label, ok, out):
+        nonlocal bad, extra
+        bad += not ok
+        extra += 1
+        print("%s  %-26s %s" % ("ok " if ok else "BAD", "session start: " + label, "" if ok else out[:240]))
+    env_v, proj_v = fh_case("v")
+    sv = os.path.join(proj_v, ".claude", "devproc", "session-version")
+    r1 = start(env_v, proj_v)
+    rec = open(sv).read() if os.path.isfile(sv) else ""
+    vcase("first start says it", r1.returncode == 0 and "first session here since install" in r1.stdout
+          and "/devproc:usage" in r1.stdout and '"SessionStart"' in r1.stdout, r1.stdout)
+    vcase("first start records it", rec.strip() != "", rec)
+    r2 = start(env_v, proj_v)
+    vcase("second start silent", r2.returncode == 0 and r2.stdout == "", r2.stdout)
+    write(sv, "0.0.1\n")
+    r3 = start(env_v, proj_v)
+    vcase("another version said", r3.returncode == 0 and "was 0.0.1" in r3.stdout and "/devproc:usage" in r3.stdout,
+          r3.stdout)
+    vcase("then recorded again", open(sv).read() == rec, open(sv).read())
+    r4 = start(env_v, proj_v)
+    vcase("and silent after", r4.returncode == 0 and r4.stdout == "", r4.stdout)
+    write(sv, "\x1b[31m<x>\"0.0.2\n")
+    r5 = start(env_v, proj_v)
+    vcase("a recorded value is cleaned", r5.returncode == 0 and "(was 31mx0.0.2)" in json.loads(r5.stdout or "{}").get(
+        "hookSpecificOutput", {}).get("additionalContext", "") and "\\u001b" not in r5.stdout, r5.stdout)
+    outside = os.path.join(fh, "v", "outside.txt")
+    write(outside, "keep\n")
+    os.remove(sv)
+    os.symlink(outside, sv)
+    r6 = start(env_v, proj_v)
+    vcase("a link is replaced, not followed", r6.returncode == 0 and open(outside).read() == "keep\n"
+          and not os.path.islink(sv) and open(sv).read() == rec, r6.stdout)
+    vcase("a link's target text stays out", "keep" not in r6.stdout and "could not be read" in r6.stdout, r6.stdout)
+    write(sv, "")
+    r12 = start(env_v, proj_v)
+    vcase("an empty record: was unknown", r12.returncode == 0 and "was unknown" in r12.stdout
+          and "first session" not in r12.stdout, r12.stdout)
+    os.remove(sv)
+    os.mkfifo(sv)
+    try:
+        r13 = subprocess.run([sys.executable, "-I", GUARD, "--session-start"], capture_output=True, text=True,
+                             env=env_v, input=json.dumps({"hook_event_name": "SessionStart", "cwd": proj_v}),
+                             timeout=10)
+        hung = False
+    except subprocess.TimeoutExpired:
+        hung = True
+    vcase("a FIFO does not hang the start", not hung and r13.returncode == 0 and "could not be read" in r13.stdout
+          and os.path.isfile(sv) and not os.path.islink(sv), "hung" if hung else r13.stdout)
+    env_w, proj_w = fh_case("w")
+    dpw = os.path.join(proj_w, ".claude", "devproc")
+    os.chmod(dpw, 0o555)
+    try:
+        r7 = start(env_w, proj_w)
+        r8 = start(env_w, proj_w)
+    finally:
+        os.chmod(dpw, 0o755)
+    vcase("not recordable: said each time", r7.returncode == 0 and r8.returncode == 0 and
+          "could not record" in r7.stdout and "first session here" in r8.stdout and
+          not [n for n in os.listdir(dpw) if n.startswith(".session-version.")], r7.stdout + r8.stdout)
+    env_x, proj_x = fh_case("x")
+    os.makedirs(os.path.join(proj_x, ".claude", "devproc", "session-version"))
+    r9 = start(env_x, proj_x)
+    dpx = os.path.join(proj_x, ".claude", "devproc")
+    vcase("unreadable: said, exit 0", r9.returncode == 0 and "could not be read" in r9.stdout and
+          "could not record" in r9.stdout and not [n for n in os.listdir(dpx) if n.startswith(".session-version.")],
+          r9.stdout + " ".join(os.listdir(dpx)))
+    env_z, proj_z = fh_case("z", local={"hooks": foreign})
+    r11 = start(env_z, proj_z)
+    vcase("both notes at once", r11.returncode == 0 and "another PermissionRequest" in r11.stdout
+          and "first session here" in r11.stdout, r11.stdout)
+    nodp = os.path.join(fh, "y")
+    os.makedirs(nodp)
+    r10 = start(dict(ENV, HOME=os.path.join(fh, "y")), nodp)
+    vcase("not a devproc folder: silent", r10.returncode == 0 and r10.stdout == "" and not os.listdir(nodp), r10.stdout)
 
     subprocess.run(["chmod", "-R", "u+w", tmp])  # a case makes a devproc folder read-only
     os.chdir(os.path.dirname(tmp))

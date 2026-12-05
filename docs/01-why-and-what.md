@@ -20,7 +20,7 @@ A heavy procedure stopped these failures on a large backend migration. `PROCEDUR
 |---|---|---|
 | 4 rule files, about 50 lines | always-on instructions | precedence, step-gated mode and stop list, git and DB safety, baseline / verify / mistakes / decisions |
 | Guard hook | enforcement | asks before any `git push` (or takes your click on "Push (devproc)" as that ask, since 0.2.17); blocks a local push whose new commits carry a secret or private data; blocks a commit, tag or `gh` post that would record a session link, a machine or user name, a home path, an email or a credential; asks before DB writes, migrations and `gh` publishing |
-| 8 skills | slash commands | `/devproc:start`, `baseline`, `verify`, `decision`, `mistake`, `present`, `close`, `feedback` |
+| 10 skills | slash commands | `/devproc:start`, `mode`, `baseline`, `verify`, `decision`, `mistake`, `present`, `close`, `feedback`, `usage` (the guide: each command, who runs it, its arguments, what it does; [04-usage.md](04-usage.md)) |
 | Reviewer agent | subagent | a fresh-context check of a step against the rules and the evidence, read-only by instruction |
 | `MISTAKES.md`, task folders | files | the mistake ledger, plus per-task `TASK.md`, `DECISIONS.md` and `run/` evidence |
 

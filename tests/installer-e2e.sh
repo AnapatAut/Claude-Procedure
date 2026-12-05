@@ -119,6 +119,8 @@ check "git exclude has devproc block" grep -q "added by devproc" "$P1/.git/info/
 check "git status clean (all ignored)" test -z "$(git -C "$P1" status --porcelain)"
 check "dry run listed every step the install did" same_steps "$T/dry.log" "$T/i1.log"
 check "post-check ran" grep -q "post-check: devproc@devproc-[0-9a-f]* .* enabled for this directory, loaded from its own snapshot" "$T/i1.log"
+check "install: tells open sessions to reload and read /devproc:usage" grep -qF "read the skill /devproc:usage" "$T/i1.log"
+check "install: names the release notes of the installed version" grep -qF "What changed: the release notes of devproc $(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$SRC/plugin/.claude-plugin/plugin.json")." "$T/i1.log"
 P1ID="$(mf "$P1" pluginId)"
 
 echo "== p1: second install changes nothing"
@@ -163,6 +165,26 @@ inst --apply "$P2" > "$T/i3.log" || { cat "$T/i3.log"; bad "p2 install exit"; }
 check "p2: note says not a git work tree" grep -q "not a git work tree" "$T/i3.log"
 uninst --apply "$P2" > "$T/u3.log"
 check "p2: directory empty again" test -z "$(ls -A "$P2")"
+
+echo "== the session-version record goes with devproc (item 32)"
+P91="$T/p91"; mkdir -p "$P91"; git -C "$P91" init -q
+inst --apply "$P91" > /dev/null || bad "p91 install exit"
+echo "0.0.1" > "$P91/.claude/devproc/session-version"
+echo "0.2" > "$P91/.claude/devproc/.session-version.k1ll3d.devproc-tmp"  # a session start killed before its rename
+uninst --apply "$P91" > "$T/u91.log" 2>&1 || { cat "$T/u91.log"; bad "p91 uninstall exit"; }
+check "session-version: uninstall names it" grep -qF "remove .claude/devproc/session-version (devproc's own state)" "$T/u91.log"
+check "session-version: removed with devproc's folder, a killed start's temp file too" test ! -e "$P91/.claude/devproc"
+check "session-version: no exclude line kept for it" lacks "$P91/.git/info/exclude" "/.claude/devproc/"
+check "session-version: the guard's temp name ends like the installer's temp files" python3 -I -c '
+import re, sys
+g = re.search(r"prefix=\"\.session-version\.\", suffix=\"([^\"]+)\"", open(sys.argv[1]).read())
+i = re.search(r"^TMP_TAG = \"([^\"]+)\"", open(sys.argv[2]).read(), re.M)
+sys.exit(0 if g and i and g.group(1) == i.group(1) else 1)' "$SRC/plugin/scripts/guard.py" "$SRC/lib/devproc_install.py"
+P92="$T/p92"; mkdir -p "$P92"; git -C "$P92" init -q
+inst --apply "$P92" > /dev/null || bad "p92 install exit"
+echo "keep" > "$T/p92-outside"; ln -s "$T/p92-outside" "$P92/.claude/devproc/session-version"
+uninst --apply "$P92" > "$T/u92.log" 2>&1 || { cat "$T/u92.log"; bad "p92 uninstall exit"; }
+check "session-version as a link: the link removed, its target kept" test ! -e "$P92/.claude/devproc" -a "$(cat "$T/p92-outside")" = keep
 
 echo "== p3: existing files are never overwritten"
 p3set="$(sha256sum < "$P3/.claude/settings.local.json")"
@@ -252,6 +274,8 @@ check "after upgrade: loads the 9.9.9 snapshot" test "$ip2" = "$P6/.claude/devpr
 check "after upgrade: loaded copy has the change" grep -q e2e-marker "$ip2/scripts/guard.py"
 check "after upgrade: manifest version 9.9.9" grep -q '"version": "9.9.9"' "$P6/.claude/devproc/manifest.json"
 check "after upgrade: previous snapshot kept for running sessions" test -d "$ip"
+check "after upgrade: the end block names the new version" grep -qF "What changed: the release notes of devproc 9.9.9." "$T/up6.log"
+check "after upgrade: tells open sessions to read /devproc:usage" grep -qF "read the skill /devproc:usage" "$T/up6.log"
 echo "== upgrade warns when the current task is still open (it needs a session restart)"
 mkdir -p "$P6/.claude/devproc/tasks/2026-01-01-t"
 printf '# Task: t\n- Ticket: none\n' > "$P6/.claude/devproc/tasks/2026-01-01-t/TASK.md"
@@ -384,6 +408,7 @@ inst --repair "$P13" > "$T/dmg-dry.log"
 check "repair dry run writes nothing" test "$before" = "$(state "$P13")"
 inst --repair --apply "$P13" > "$T/dmg-r3.log" || { cat "$T/dmg-r3.log"; bad "damaged: repair exit"; }
 check "repair dry run listed every step the repair did" same_steps "$T/dmg-dry.log" "$T/dmg-r3.log"
+check "repair: tells open sessions to reload, no release-notes line" eval 'grep -qF "run /reload-plugins" "$T/dmg-r3.log" && ! grep -qF "What changed" "$T/dmg-r3.log"'
 check "damaged: repaired, status healthy" test "$(status_rc "$P13")" = 0
 check "damaged: tamper gone" lacks "$D13/plugin/scripts/guard.py" "tampered"
 check "damaged: snapshot read-only again" test -z "$(writable_in "$D13")"

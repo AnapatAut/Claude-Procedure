@@ -111,8 +111,14 @@ def tree_hash(root):
 
 
 # what to tell the owner after an install, upgrade or repair (tested with Claude Code 2.1.336)
-LOAD_HINT = ("Run /reload-plugins in open Claude Code sessions in this directory (or start a new session): it loads "
-             "the guard, skills and agent. The rule files load at the next session start.")
+LOAD_HINT = ("Tell open Claude Code sessions in this directory:\n"
+             "  - run /reload-plugins: it loads the new guard, hooks, skills and agent;\n"
+             "  - the rules in .claude/rules/devproc/ load at session start, /clear or compaction: start a new "
+             "session, or ask it to read them again;\n"
+             "  - read the skill /devproc:usage (how to use each command); the next session start here says so once.")
+CHANGED_HINT = "What changed: the release notes of devproc %s."  # install and upgrade; a repair keeps the version
+# devproc's own state in a project folder (not a seeded file, not task data): removed with devproc
+STATE_FILES = (".claude/devproc/session-version",)
 
 def say(msg):
     """Print a line. A gone terminal (ssh dropped, `| head` closed) must not stop a run: on the
@@ -1258,7 +1264,7 @@ def cmd_install(target, apply):
     say("plan for %s" % target)
     plan.execute()
     if apply:
-        say("installed devproc %s in %s. %s" % (VERSION, target, LOAD_HINT))
+        say("installed devproc %s in %s.\n%s\n%s" % (VERSION, target, LOAD_HINT, CHANGED_HINT % VERSION))
     return 0
 
 
@@ -1534,7 +1540,7 @@ def cmd_upgrade(target, apply):
     say("plan for %s" % target)
     plan.execute()
     if plan.apply and not same_code:
-        say("upgraded devproc in %s to %s. %s" % (target, VERSION, LOAD_HINT))
+        say("upgraded devproc in %s to %s.\n%s\n%s" % (target, VERSION, LOAD_HINT, CHANGED_HINT % VERSION))
     return 0
 
 
@@ -1578,7 +1584,7 @@ def cmd_repair(target, apply):
     say("plan for %s" % target)
     plan.execute()
     if plan.apply:
-        say("repaired devproc %s in %s. %s" % (VERSION, target, LOAD_HINT))
+        say("repaired devproc %s in %s.\n%s" % (VERSION, target, LOAD_HINT))
     return 0
 
 
@@ -1705,6 +1711,10 @@ def cmd_uninstall(target, apply):
             plan.add("remove %s (unchanged since install)" % rel, lambda p=p: os.remove(p))
         else:
             kept.append(rel)
+    for rel in STATE_FILES:
+        p = os.path.join(target, rel)
+        if os.path.islink(p) or os.path.isfile(p):  # a folder there is not devproc's: it stays, and keeps its parent
+            plan.add("remove %s (devproc's own state)" % rel, lambda p=p: os.remove(p) if os.path.lexists(p) else None)
     for d in (".claude/devproc", ".claude/rules/devproc"):
         for root, subdirs, fs in os.walk(os.path.join(target, d)):
             if os.path.relpath(root, target) == DIST:
@@ -1712,7 +1722,7 @@ def cmd_uninstall(target, apply):
                 continue
             for f in fs:
                 rel = os.path.relpath(os.path.join(root, f), target)
-                if rel not in m["files"] and rel != MANIFEST and not is_temp(f):
+                if rel not in m["files"] and rel != MANIFEST and rel not in STATE_FILES and not is_temp(f):
                     kept.append(rel)
     # a settings file the project had before install goes back to how it was, exclude line included;
     # one devproc created stays ignored while it still holds the project's own entries
