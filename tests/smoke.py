@@ -32,7 +32,11 @@ def main(argv):
     st = load_selftest()
     st.GUARD = os.path.abspath(argv[0])
     tmp = tempfile.mkdtemp(prefix="devproc-smoke-")
+    back = os.getcwd()
     try:
+        # every guard call starts in a folder of this test, never in the caller's (a live devproc folder: rule M-10)
+        os.makedirs(os.path.join(tmp, "cwd"))
+        os.chdir(os.path.join(tmp, "cwd"))
         st.ENV["XDG_CONFIG_HOME"] = os.path.join(tmp, "xdg")  # the user's own private names stay out
         remote = os.path.join(tmp, "remote.git")
         st.sh("git", "init", "-q", "--bare", remote)
@@ -70,6 +74,7 @@ def main(argv):
         print("smoke: %d/%d passed" % (total - bad, total))
         return 1 if bad else 0
     finally:
+        os.chdir(back)
         subprocess.run(["rm", "-rf", tmp])
 
 

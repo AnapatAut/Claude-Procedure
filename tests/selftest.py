@@ -34,6 +34,11 @@ for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE"
 for k in [k for k in ENV if k.startswith("GIT_CONFIG_KEY_") or k.startswith("GIT_CONFIG_VALUE_")] + [
         "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"]:
     ENV.pop(k, None)
+# a caller's PATH may hold another devproc's bin/ (Claude Code puts an installed plugin's bin/ on
+# the session's PATH): the cases that put a devproc command first on PATH do so themselves
+DEVPROC_COMMANDS = ("devproc", "devproc-unattended")
+ENV["PATH"] = os.pathsep.join(d for d in ENV.get("PATH", "").split(os.pathsep)
+                              if not any(os.path.isfile(os.path.join(d, c)) for c in DEVPROC_COMMANDS))
 # planted values are built at run time so this file holds no literal secret
 FAKE_KEY = "AKIA" + "Q" * 16
 FAKE_PRIVATE = "-----BEGIN " + "RSA PRIVATE KEY-----"
@@ -1018,7 +1023,16 @@ def main():
     if not GUARD or not os.path.isfile(GUARD):
         print(__doc__)
         return 2
+    left = [c for c in DEVPROC_COMMANDS if shutil.which(c, path=ENV["PATH"])]
+    if left:
+        print("selftest: a devproc command is still on the PATH given to the guard (%s): the PATH cases would "
+              "not test what they say" % ", ".join(left))
+        return 2
     tmp = tempfile.mkdtemp(prefix="devproc-selftest-")
+    # every guard call starts in a folder of this test: an event without a cwd makes the guard look at
+    # the folder it was started in, and the caller's may be a live devproc folder (its switch files)
+    os.makedirs(os.path.join(tmp, "cwd"))
+    os.chdir(os.path.join(tmp, "cwd"))
     ENV["XDG_CONFIG_HOME"] = os.path.join(tmp, "xdg")
     write(os.path.join(tmp, "xdg", "devproc", "private-names"), "# test list\n%s\n\n" % PRIV)
     remote = os.path.join(tmp, "remote.git")
@@ -1309,6 +1323,7 @@ def main():
         print("%s  %-26s %s" % ("ok " if ok else "BAD", label, "" if ok else r.stdout[:200]))
 
     subprocess.run(["chmod", "-R", "u+w", tmp])  # a case makes a devproc folder read-only
+    os.chdir(os.path.dirname(tmp))
     subprocess.run(["rm", "-rf", tmp])
     total = len(cases) + 3 + extra
     print("selftest: %d/%d passed" % (total - bad, total))
