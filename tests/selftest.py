@@ -783,6 +783,35 @@ def privacy_cases(tmp, remote, me):
              am, A, "no open task")):
         cases.append(("hook: unattended commit: " + label, bash(cmd, d), want, must))
 
+    # item 25 / 27 (0.2.16): the switch files AUTONOMOUS and PAUSED, protected like UNATTENDED
+    def auto_repo(task="2026-12-04-item-9-x", status="open", for_task=None):
+        d = mandate_repo(task=task, status=status, mandate=None)
+        write(os.path.join(d, ".claude", "devproc", "AUTONOMOUS"),
+              json.dumps({"task": for_task or task, "by": "test", "at": "2026-12-05T10:00:00+07:00"}))
+        return d
+    # the switch files and the command's subcommands (D-05, D-10, D-11)
+    pp = auto_repo()
+    for label, ev, want, must in (
+            ("Write AUTONOMOUS: deny", {"hook_event_name": "PreToolUse", "tool_name": "Write", "cwd": pp, "tool_input": {
+                "file_path": os.path.join(pp, ".claude", "devproc", "AUTONOMOUS"), "content": "{}"}}, D, "only the owner"),
+            ("rm PAUSED: deny", bash("rm .claude/devproc/PAUSED", pp), D, "only the owner"),
+            ("mv AUTONOMOUS: deny", bash("mv .claude/devproc/AUTONOMOUS /var/tmp/x", pp), D, "only the owner"),
+            ("cat AUTONOMOUS passes", bash("cat .claude/devproc/AUTONOMOUS", pp), N, None),
+            ("devproc pause passes", sw("devproc pause 'a red test'", pp), N, None),
+            ("devproc status passes", sw("devproc status", pp), N, None),
+            ("devproc on: deny", sw("devproc on", pp), D, "only the owner"),
+            ("devproc --hook: deny", sw("devproc --hook", pp), D, "only the owner"),
+            ("python -m unattended --hook: deny", sw("PYTHONPATH=plugin/scripts python3 -m unattended --hook", pp), D,
+             "only the owner"),
+            ("python -munattended --hook: deny", sw("python3 -Imunattended --hook", pp), D, "only the owner"),
+            ("python -m unattended status passes", sw("python3 -m unattended status", pp), N, None),
+            ("devproc-unattended status (old name) passes", sw("devproc-unattended status", pp), N, None),
+            ("devproc push asks, naming the target", sw("devproc push", mr), A, "push the branch item-9-x"),
+            ("a tracker post under a devproc path is no switch run", bash(
+                "python3 -I .claude/devproc/dist/0.2.15/plugin/scripts/tracker.py post 3 f.md", pp), A,
+             "publishes to the tracker")):
+        cases.append(("hook: modes: " + label, ev, want, must))
+
     # origin moved or given a second push URL after switch-on, a copied .claude in another repo
     moved = mandate_repo()
     sh("git", "remote", "set-url", "origin", os.path.join(tmp, "elsewhere.git"), cwd=moved)
@@ -1105,6 +1134,79 @@ def main():
         extra += 1
         print("%s  %-26s want=exit%d got=exit%d %s" % ("ok " if ok else "BAD", label, want, r.returncode,
                                                       "" if ok else r.stdout.replace("\n", " | ")[:200]))
+
+    # item 25, D-01: PermissionRequest hooks that are not devproc's (a fake HOME holds the user's files)
+    fh = os.path.join(tmp, "fh")
+
+    def fh_case(name, user=None, local=None, plugins=None, enabled=None):
+        home, proj = os.path.join(fh, name, "home"), os.path.join(fh, name, "proj")
+        os.makedirs(os.path.join(home, ".claude"), exist_ok=True)
+        os.makedirs(os.path.join(proj, ".claude", "devproc"), exist_ok=True)
+        write(os.path.join(proj, ".claude", "devproc", "config.json"), "{}\n")
+        if user is not None:
+            write(os.path.join(home, ".claude", "settings.json"), user)
+        if local is not None:
+            write(os.path.join(proj, ".claude", "settings.local.json"), json.dumps(local))
+        if plugins:
+            recs = {}
+            for pid, (hooks, project) in plugins.items():
+                path = os.path.join(fh, name, "plugins", pid.split("@")[0])
+                write(os.path.join(path, "hooks", "hooks.json"), json.dumps({"hooks": hooks}))
+                recs[pid] = [dict({"scope": "local", "installPath": path},
+                                  **({"projectPath": project} if project else {}))]
+            write(os.path.join(home, ".claude", "plugins", "installed_plugins.json"),
+                  json.dumps({"version": 2, "plugins": recs}))
+        return dict(ENV, HOME=home), proj
+    foreign = {"PermissionRequest": [{"matcher": "*", "hooks": [{"type": "command", "command": "/opt/x/allow.sh"}]}]}
+    own = {"PermissionRequest": [{"matcher": "*", "hooks": [{"type": "command", "command":
+                                  "python3 -I \"/p/scripts/guard.py\" --permission-request"}]}]}
+    fh_cases = [("no settings", fh_case("a"), 0, None),
+                ("a foreign hook in user settings", fh_case("b", user=json.dumps({"hooks": foreign})), 1, "settings.json"),
+                ("a hook named like devproc's counts too (devproc registers none)",
+                 fh_case("c", user=json.dumps({"hooks": own})), 1, "settings.json"),
+                ("a foreign hook in the project's local settings", fh_case("d", local={"hooks": foreign}), 1,
+                 "settings.local.json"),
+                ("bad JSON in user settings", fh_case("f", user="{not json"), 2, "could NOT")]
+    env_e, proj_e = fh_case("e", local={"enabledPlugins": {"x@m": True}}, plugins={"x@m": (foreign, None)})
+    fh_cases.append(("an enabled plugin's hook", (env_e, proj_e), 1, "plugin x@m"))
+    env_g, proj_g = fh_case("g", local={"enabledPlugins": {"y@m": True}},
+                            plugins={"y@m": (foreign, os.path.join(fh, "elsewhere"))})
+    fh_cases.append(("a plugin enabled for another folder", (env_g, proj_g), 0, None))
+    env_h, proj_h = fh_case("h", local={"enabledPlugins": {"z@m": False}}, plugins={"z@m": (foreign, None)})
+    fh_cases.append(("a disabled plugin", (env_h, proj_h), 0, None))
+    # review round 3: a file of the wrong shape is "could not run", never "found"; plugin.json hooks as paths
+    fh_cases.append(("settings that are a list", fh_case("i", user="[1]"), 2, "could NOT"))
+    fh_cases.append(("enabledPlugins that is a list", fh_case("j", user=json.dumps({"enabledPlugins": ["x"]})), 2,
+                     "could NOT"))
+    env_k, proj_k = fh_case("k", local={"enabledPlugins": {"p@m": True}}, plugins={"p@m": ({}, None)})
+    pk = os.path.join(fh, "k", "plugins", "p")
+    write(os.path.join(pk, ".claude-plugin", "plugin.json"), json.dumps({"name": "p", "hooks": "./cfg/h.json"}))
+    write(os.path.join(pk, "cfg", "h.json"), json.dumps({"hooks": foreign}))
+    fh_cases.append(("a plugin.json hooks path", (env_k, proj_k), 1, "plugin p@m"))
+    env_l, proj_l = fh_case("l", local={"enabledPlugins": {"q@m": True}}, plugins={"q@m": ({}, None)})
+    write(os.path.join(fh, "l", "plugins", "q", ".claude-plugin", "plugin.json"),
+          json.dumps({"name": "q", "hooks": foreign}))
+    fh_cases.append(("hooks inline in plugin.json", (env_l, proj_l), 1, "plugin q@m"))
+    env_m, proj_m = fh_case("m")
+    os.symlink(os.path.join(fh, "m", "nowhere.json"), os.path.join(fh, "m", "home", ".claude", "settings.json"))
+    fh_cases.append(("a broken link as user settings", (env_m, proj_m), 2, "could NOT"))
+    for label, (env, proj), want, must in fh_cases:
+        r = subprocess.run([sys.executable, "-I", GUARD, "--foreign-permission-hooks", proj], capture_output=True,
+                           text=True, env=env, stdin=subprocess.DEVNULL, timeout=60)
+        ok = r.returncode == want and (must is None or must in r.stdout)
+        bad += not ok
+        extra += 1
+        print("%s  %-26s want=exit%d got=exit%d %s" % ("ok " if ok else "BAD", "foreign hooks: " + label, want,
+                                                      r.returncode, "" if ok else r.stdout[:200]))
+    for label, (env, proj), want in (("session start: foreign hook noted", fh_case("b"), "another PermissionRequest"),
+                                     ("session start: none, silent", fh_case("a"), ""),
+                                     ("session start: a failed check is said", fh_case("i"), "could NOT run")):
+        r = subprocess.run([sys.executable, "-I", GUARD, "--session-start"], capture_output=True, text=True,
+                           env=env, input=json.dumps({"hook_event_name": "SessionStart", "cwd": proj}), timeout=60)
+        ok = r.returncode == 0 and ((want in r.stdout and '"SessionStart"' in r.stdout) if want else r.stdout == "")
+        bad += not ok
+        extra += 1
+        print("%s  %-26s %s" % ("ok " if ok else "BAD", label, "" if ok else r.stdout[:200]))
 
     subprocess.run(["chmod", "-R", "u+w", tmp])  # a case makes a devproc folder read-only
     subprocess.run(["rm", "-rf", tmp])

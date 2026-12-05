@@ -1312,10 +1312,28 @@ def cmd_status(target):
     elif tree_hash(PLUGIN) != m["pluginHash"]:
         say("  this source's plugin differs from the installed %s under the same version: "
             "raise \"version\" in plugin/.claude-plugin/plugin.json before an upgrade" % VERSION)
+    foreign_hooks(target)
     if probs:
         return 4
     say("  ok: snapshot intact, registered for this directory, plugin enabled and loading")
     return 0
+
+
+def foreign_hooks(target):
+    """Warn about PermissionRequest hooks (devproc registers none; a warning, not a problem: the exit code stays)."""
+    try:
+        r = subprocess.run([sys.executable, "-I", os.path.join(PLUGIN, "scripts", "guard.py"),
+                            "--foreign-permission-hooks", target], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        say("  WARNING: the check for other PermissionRequest hooks could NOT run (%s)" % e)
+        return
+    if r.returncode == 1:
+        for line in r.stdout.splitlines():
+            say("  WARNING: %s: in an interactive session it can answer allow for calls devproc's guard asks the "
+                "owner about (push, gh writes, DB writes)" % line)
+    elif r.returncode != 0:
+        say("  WARNING: the check for other PermissionRequest hooks could NOT run: %s"
+            % (r.stdout.strip() or r.stderr.strip())[:200])
 
 
 def converge_actions(plan, target, m, phash):

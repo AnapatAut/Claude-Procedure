@@ -68,7 +68,7 @@ After that:
 | File | Says |
 |---|---|
 | `00-precedence.md` | which document wins on a conflict; facts come from commands, not memory; evidence lives in `run/`; a check must be proven able to fail |
-| `10-modes.md` | step-gated by default; every owner question asked with the host's choice prompt, one at a time, the best clean and safe option first and marked (Recommended); modes govern step gates, questions and decisions, never Claude Code's permission mode; autonomous runs only under a written mandate (step gates inside it skipped, questions and decisions still asked); unattended runs (only the owner's switch; the whole task without asks on its one branch, the Recommended option auto-taken and recorded, the four hard stops still asked, a commit only after a clean verify, push and pull request asked once together with `ship`; ends with the task); the 7-item stop list; work in a task (the hook asks on a commit with none open); one task at a time (close or park the open one first); the presentation format |
+| `10-modes.md` | step-gated by default; every owner question asked with the host's choice prompt, one at a time, the best clean and safe option first and marked (Recommended); modes govern step gates, questions and decisions, never Claude Code's permission mode; only the owner sets a mode, with a click in the `Mode` choice prompt (`/devproc:start` or `/devproc:mode`, at any time); the agent may only switch down (`devproc pause "<reason>"`) and then asks the Mode question once to restore; autonomous runs only under a written mandate (step gates inside it skipped, questions and decisions still asked); unattended runs (only the owner's switch; the whole task without asks on its one branch, the Recommended option auto-taken and recorded, the four hard stops still asked, a commit only after a clean verify, push and pull request asked once together with `ship`; ends with the task); the 7-item stop list; work in a task (the hook asks on a commit with none open); one task at a time (close or park the open one first); the presentation format |
 | `20-safety.md` | push only on a go; staged paths explicit; DB read-only by default; protection only grows (no deleting tests to go green); privacy: what never leaves the machine, made-up values instead, the private-names list |
 | `30-work.md` | baseline before the edit; differences need a DECISIONS row; the re-verify list; the mistake ladder; how decisions are recorded; browsers: each session its own, closed when done |
 
@@ -76,7 +76,7 @@ The project owns these files. Edit them as its procedure evolves. Upgrades never
 
 ## The guard hook
 
-It runs before every Bash command, every MCP tool call and every Write, Edit, MultiEdit or NotebookEdit call. It takes about 0.03 s, or up to about 0.05 s for a commit or a push. It never auto-approves anything; the only file it ever changes is a stale unattended mandate, which it deletes. Its messages name the procedure part they enforce: P8 (P8b for privacy), P17 or P18 in `docs/PROCEDURE.md`.
+It runs before every Bash command, every MCP tool call and every Write, Edit, MultiEdit or NotebookEdit call. It takes about 0.03 s, or up to about 0.05 s for a commit or a push. It never auto-approves anything; the only files it ever changes are stale `UNATTENDED`, `AUTONOMOUS` and `PAUSED` switch files, which it deletes. Its messages name the procedure part they enforce: P8 (P8b for privacy), P17 or P18 in `docs/PROCEDURE.md`.
 
 | Command | Decision |
 |---|---|
@@ -90,10 +90,10 @@ It runs before every Bash command, every MCP tool call and every Write, Edit, Mu
 | `psql -c 'DROP TABLE x'`, `psql -f migrate.sql` (file contains a write), `psql` with no visible statement, `sqlite3 db 'delete …'`, `dropdb`, `supabase db push`, `prisma migrate deploy`, `npm run db:push` | **ask** |
 | `redis-cli set k v`, `mongosh --eval 'db.x.insertOne(…)'` | **ask** |
 | an MCP tool whose server or tool name says database (`db`, `sql`, `postgres`, `supabase`, `mongo`, …) and whose input contains a write | **ask** |
-| unattended mode (a valid mandate): `devproc-unattended ship --title T --body-file F` with a clean leak scan and clean text, typed alone (also `push` and `pr` alone) | **ask** once, naming the branch, origin's recorded URL and repo and the PR title (`--dry-run`: no effect) |
+| unattended mode (a valid mandate): `devproc ship --title T --body-file F` (or the old name `devproc-unattended`) with a clean leak scan and clean text, typed alone (also `push` and `pr` alone) | **ask** once, naming the branch, origin's recorded URL and repo and the PR title (`--dry-run`: no effect) |
 | unattended mode: `git commit` when the task's latest verify run (its `checks.tsv` written last) is missing, has a non-zero check or none at 0, or has no `tree.txt`; when the files changed since that `tree.txt`; when a file is untracked or unstaged (unstaged allowed with `-a`) or flagged assume-unchanged or skip-worktree; a commit of some paths or hunks only (paths, `-o`, `-i`, `--pathspec-from-file`, `-p`, `--interactive`, or git's short form of one, such as `--patc`); `git merge` (not `--abort`) and `git commit-tree` | **deny** |
-| unattended mode: a raw `git push` or `gh pr create`, `devproc-unattended push`, `pr` or `ship` with a prefix, path or other command, `gh pr merge` | **ask**, as without the mandate |
-| writing, moving or removing `.claude/devproc/UNATTENDED` (Bash, Write, Edit, `git stash`/`add -f` of it), or running `devproc-unattended on\|off` or the hook (also through `bash <path>`, a pipe into a shell, or a here-document a shell reads; `status`, `push`, `pr` and `ship` go to the rows above) | **deny** |
+| unattended mode: a raw `git push` or `gh pr create`, `devproc push`, `pr` or `ship` with a prefix, path or other command, `gh pr merge` | **ask**, as without the mandate |
+| writing, moving or removing `.claude/devproc/UNATTENDED`, `AUTONOMOUS` or `PAUSED` (Bash, Write, Edit, `git stash`/`add -f` of it), or running `devproc` (or `devproc-unattended`) with anything but `status`, `pause`, `push`, `pr` or `ship`, or the mode hook (also through `bash <path>`, a pipe into a shell, or a here-document a shell reads; `push`, `pr` and `ship` go to the rows above) | **deny** |
 | `git status`, `git log --grep push`, `grep push`, `psql -c 'select 1'`, `psql -c "select replace(…)"`, `redis-cli get k`, everything else | no effect |
 
 Built-in leak patterns:
@@ -125,6 +125,10 @@ Each project adds its own patterns (hostnames, ports, key names) in `config.json
 CLI scans, exit 0 clean, 1 hit, 2 could not run:
 - `guard.py --scan-history DIR`: every commit, branch and tag; use it before a first public push or a release;
 - `guard.py --scan-text FILE` (`-` for stdin): one text the hook cannot see, such as a tracker post or a feedback block. `/devproc:close` and `/devproc:feedback` run it.
+
+## Other PermissionRequest hooks (since 0.2.16)
+
+In an interactive session, a PermissionRequest hook's "allow" also answers the prompt of a guard "ask", push included (probed live with Claude Code 2.1.337). devproc registers no such hook. `guard.py --foreign-permission-hooks DIR` lists the ones registered in user, project, local and managed settings and in enabled plugins: exit 0 none, 1 found, 2 a file could not be read. `install.sh --status` prints a WARNING line for each, and a SessionStart hook (`guard.py --session-start`) has the agent tell the owner at the start of a session.
 
 ## The reviewer agent
 

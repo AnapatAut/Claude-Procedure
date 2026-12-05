@@ -48,7 +48,7 @@ import shutil
 import subprocess
 import sys
 
-VERSION = "0.2.15"
+VERSION = "0.2.16"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -1465,33 +1465,41 @@ def no_open_task(repo):
 # agent runs as the same user, so a disguised script could still write it; what it could gain is bounded
 # to that one branch, still leak-scanned, and a PR the owner reviews).
 MANDATE_WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
-MANDATE_PROGS = ("devproc-unattended", "unattended.py")
-# the switch's subcommands the agent may run: status reads; push, pr and ship only in the exact form mandate_cmd checks
-MANDATE_AGENT_SUBS = ("status", "push", "pr", "ship")
+# the command (since 0.2.16 `devproc`; `devproc-unattended` is its old name, kept one release) and its script
+MANDATE_PROGS = ("devproc", "devproc-unattended", "unattended.py")
+# the command's subcommands the agent may run: status reads; pause only switches down (to step-gated); push, pr
+# and ship only in the exact form mandate_cmd checks
+MANDATE_AGENT_SUBS = ("status", "pause", "push", "pr", "ship")
+# the owner's switch files in .claude/devproc/: unattended and autonomous mode, and the record of a pause
+SWITCH_FILES = ("UNATTENDED", "AUTONOMOUS", "PAUSED")
+PROG_TEXT = re.compile(r"devproc-unattended|unattended\.py|(?<![\w./-])devproc(?![\w./-])")
 # commands that only read the files they name (a redirect onto the mandate is still refused)
 MANDATE_READERS = {"grep", "rg", "cat", "head", "tail", "less", "more", "ls", "stat", "file", "wc", "diff", "cmp",
                    "sha256sum", "md5sum", "jq", "echo", "printf"}
 MANDATE_GIT_READS = {"grep", "log", "show", "diff", "status", "blame", "ls-files"}  # git commands that only read
 # the switch run as text fed to a shell or interpreter: a pipe into one, or a here-document one reads
-SWITCH_TEXT = re.compile(r"(?:devproc-unattended|unattended\.py)['\"]?\s*[,\s]\s*['\"]?(?:on|off|--hook)\b")
+SWITCH_TEXT = re.compile(r"(?:devproc-unattended|unattended\.py|(?<![\w./-])devproc)['\"]?\s*[,\s]\s*['\"]?"
+                         r"(?:on|off|--hook)\b")
 FED_TO_SHELL = re.compile(r"\|\s*(?:\S*/)?(?:bash|sh|zsh|dash|ksh|python[0-9.]*)\b|(?:^|[;&|(\n]\s*)(?:\S*/)?"
                           r"(?:bash|sh|zsh|dash|ksh|python[0-9.]*)\b[^\n]*<<")
 # a mandate only ever names a branch outside this list (unattended.py refuses the same names)
 MANDATE_REFUSED_BRANCHES = ("main", "master", "develop", "dev", "trunk", "gh-pages", "prod", "production", "staging",
                             "release")
-OWN_SWITCH = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin",
-                                           "devproc-unattended"))
-MANDATE_DENY = ("devproc (unattended mode): only the owner sets or clears the unattended mandate, with a choice "
-                "prompt answer or a command typed with ! (devproc-unattended on|off). The agent may read it "
-                "(devproc-unattended status) and use `devproc-unattended push` and `devproc-unattended pr`, but not "
-                "write, move or remove it, or run on/off or the hook.")
+OWN_SWITCHES = {name: os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", name))
+                for name in ("devproc", "devproc-unattended")}
+MANDATE_DENY = ("devproc (modes): only the owner switches autonomous or unattended mode on, by picking it in a "
+                "choice prompt with the header Mode (/devproc:mode). The agent may read the state (devproc status), "
+                "switch the task down to step-gated (devproc pause \"<reason>\"), and use `devproc ship`, `push` "
+                "and `pr`, but not write, move or remove .claude/devproc/UNATTENDED, AUTONOMOUS or PAUSED, or run "
+                "any other subcommand or the hook.")
 
 
-def mandate_stale(dp):
-    """True when dp (a .claude/devproc folder) holds a mandate that no longer belongs to the current, open task:
-    CURRENT is missing, empty or names another task, that task's TASK.md is missing or its Status is not open,
-    or the mandate cannot be read. A checkout on another branch does not make it stale."""
-    path = os.path.join(dp, "UNATTENDED")
+def mandate_stale(dp, name="UNATTENDED"):
+    """True when dp (a .claude/devproc folder) holds the switch file `name` (UNATTENDED, AUTONOMOUS or PAUSED)
+    and it no longer belongs to the current, open task: CURRENT is missing, empty or names another task, that
+    task's TASK.md is missing or its Status is not open, or the file cannot be read. A checkout on another
+    branch does not make it stale."""
+    path = os.path.join(dp, name)
     if not os.path.lexists(path):
         return False
     try:
@@ -1508,13 +1516,14 @@ def mandate_stale(dp):
 
 
 def burn_stale_mandate(dp):
-    """Delete a stale mandate, so a task that is closed or parked and later set back to open does not get it
-    back: the owner switches unattended mode on again."""
-    if mandate_stale(dp):
-        try:
-            os.remove(os.path.join(dp, "UNATTENDED"))
-        except OSError:
-            pass
+    """Delete a stale switch file (UNATTENDED, AUTONOMOUS, PAUSED), so a task that is closed or parked and later
+    set back to open does not get it back: the owner switches the mode on again."""
+    for name in SWITCH_FILES:
+        if mandate_stale(dp, name):
+            try:
+                os.remove(os.path.join(dp, name))
+            except OSError:
+                pass
 
 
 def devproc_dir_up(cwd):
@@ -1706,7 +1715,7 @@ def switch_runs(cmd, cwd, depth=0):
     are not commands; a backquote or $( ) outside single quotes is. A command that cannot be parsed and
     names the switch counts as a run: [(None, None)]."""
     if depth > 4:
-        return [(None, None)] if re.search(r"devproc-unattended|unattended\.py", cmd) else []
+        return [(None, None)] if PROG_TEXT.search(cmd) else []
     if FED_TO_SHELL.search(cmd) and SWITCH_TEXT.search(cmd):
         return [(None, None)]
     stripped, _ = split_heredocs(cmd, cwd)
@@ -1716,7 +1725,7 @@ def switch_runs(cmd, cwd, depth=0):
         out += switch_runs(inner, cwd, depth + 1)
     segs = segments(stripped)
     if segs is None:
-        return out + ([(None, None)] if re.search(r"devproc-unattended|unattended\.py", stripped) else [])
+        return out + ([(None, None)] if PROG_TEXT.search(stripped) else [])
     for seg in segs:
         if seg in ("(", ")"):
             continue
@@ -1733,10 +1742,17 @@ def switch_runs(cmd, cwd, depth=0):
                 k += 1
                 while k < len(seg) and (seg[k].startswith("-") or re.match(r"^[0-9.]+[smhd]?$", seg[k])
                                         or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", seg[k])):
+                    if re.fullmatch(r"-[A-Za-z]*munattended", seg[k]):  # python -munattended (the module form)
+                        out.append((seg, k))
                     k += 1
+            elif interp and b == "unattended":  # python -m unattended: the script as a module
+                out.append((seg, k))
+                break
             else:
-                # a script a shell or interpreter runs may be named through $( ) or a variable
-                if b in MANDATE_PROGS or (interp and any(p in t for p in MANDATE_PROGS)):
+                # a script a shell or interpreter runs may be named through $( ) or a variable (`devproc` only
+                # as a whole name: paths such as .claude/devproc/... are not the command)
+                if b in MANDATE_PROGS or (interp and (any(p in t for p in ("devproc-unattended", "unattended.py"))
+                                                      or PROG_TEXT.fullmatch(b))):
                     out.append((seg, k))
                 break
     return out
@@ -1748,7 +1764,7 @@ def switch_sub(seg, k):
 
 
 def mandate_cmd(cmd, cwd):
-    """The decision for `devproc-unattended push|pr|ship`: one ask that says what goes where (D-10: the push and
+    """The decision for `devproc push|pr|ship` (or its old name devproc-unattended): one ask that says what goes where (D-10: the push and
     the pull request always need the owner's go, also in unattended mode), a deny on a leak or a privacy hit, or
     None for a --dry-run, which only prints the command. "skip" when the command does not run them."""
     runs = [(seg, k) for seg, k in switch_runs(cmd, cwd)
@@ -1759,16 +1775,17 @@ def mandate_cmd(cmd, cwd):
     segs = segments(split_heredocs(cmd, cwd)[0]) or []
     seg, k = runs[0]
     word = seg[0] if seg else ""
+    own = set(OWN_SWITCHES.values())
     if (len(runs) != 1 or len(segs) != 1 or k != 0
-            or not (word == "devproc-unattended" or ("/" in word and os.path.realpath(os.path.join(cwd, word)) == OWN_SWITCH))):
-        return ("ask", head + "run `devproc-unattended ship ...` (or `push`, or `pr ...`) alone, as a plain "
+            or not (word in OWN_SWITCHES or ("/" in word and os.path.realpath(os.path.join(cwd, word)) in own))):
+        return ("ask", head + "run `devproc ship ...` (or `push`, or `pr ...`) alone, as a plain "
                 "command (no prefix, wrapper, other path or other command). It needs the owner's explicit go.")
     # Claude Code puts plugin bin/ folders after the session's PATH, which is the PATH this hook sees: a
-    # devproc-unattended found there would run instead of this plugin's
-    found = shutil.which("devproc-unattended")
-    if word == "devproc-unattended" and found and os.path.realpath(found) != OWN_SWITCH:
-        return ("ask", head + "another devproc-unattended comes first on PATH (%s). It needs the owner's explicit "
-                "go." % found)
+    # devproc found there would run instead of this plugin's
+    found = shutil.which(word) if word in OWN_SWITCHES else None
+    if found and os.path.realpath(found) != OWN_SWITCHES[word]:
+        return ("ask", head + "another %s comes first on PATH (%s). It needs the owner's explicit "
+                "go." % (word, found))
     branch = mandate_branch(cwd)
     if not branch:
         return ("ask", head + "no valid unattended mandate here (the owner switches it on; the task must be open "
@@ -1781,7 +1798,7 @@ def mandate_cmd(cmd, cwd):
     dry = "--dry-run" in seg[2:]
     sub, args = switch_sub(seg, k), [a for a in seg[2:] if a != "--dry-run"]
     if sub == "push" and args:
-        return ("ask", head + "`devproc-unattended push` takes no arguments. It needs the owner's explicit go.")
+        return ("ask", head + "`devproc push` takes no arguments. It needs the owner's explicit go.")
     if sub in ("push", "ship"):
         hits, note = leak_scan(cwd, "unpushed", "origin", ["origin", branch])
         if hits is None:
@@ -1807,7 +1824,7 @@ def mandate_cmd(cmd, cwd):
         elif a == "--draft":
             k2 += 1
         else:
-            return ("ask", head + "`devproc-unattended %s` takes --title, --body-file, --base and --draft only. "
+            return ("ask", head + "`devproc %s` takes --title, --body-file, --base and --draft only. "
                     "It needs the owner's explicit go." % sub)
     pdeny, _ = outward(" ".join(shlex.quote(w) for w in words), cwd)
     if pdeny:
@@ -1830,7 +1847,7 @@ def mandate_write(tool, tin, cwd):
     if tool in MANDATE_WRITE_TOOLS:
         p = tin.get("file_path") or tin.get("notebook_path") or ""
         full = os.path.realpath(os.path.join(cwd, os.path.expanduser(p)))
-        if os.path.basename(full).startswith("UNATTENDED") and full.split(os.sep)[-3:-1] == [".claude", "devproc"]:
+        if os.path.basename(full).startswith(SWITCH_FILES) and full.split(os.sep)[-3:-1] == [".claude", "devproc"]:
             return MANDATE_DENY
         return None
     if tool == "Bash":
@@ -1846,7 +1863,7 @@ def mandate_write(tool, tin, cwd):
             for seg in segs:
                 if seg in ("(", ")"):
                     continue
-                named = [i for i, t in enumerate(seg) if re.search(r"(?:^|/)UNATTENDED[^/\s]*$", t)]
+                named = [i for i, t in enumerate(seg) if re.search(r"(?:^|/)(?:UNATTENDED|AUTONOMOUS|PAUSED)[^/\s]*$", t)]
                 if not named:
                     continue
                 words = [t for t in seg if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t)]
@@ -1922,6 +1939,81 @@ def mcp_forge(tool, tin, cwd):
                        "it needs the owner's explicit go, every time. Privacy scan of its text: clean." % tool)
     return ("ask", "devproc (P17): `%s` publishes or changes something on the forge: it needs the owner's "
                    "explicit go. Privacy scan of its text: clean." % tool)
+
+
+# ---------------------------------------------------------------- other PermissionRequest hooks (item 25, D-01)
+# In an interactive session a PermissionRequest hook's "allow" also answers the guard's own asks (push, gh writes,
+# DB writes): found live in item 25. devproc registers none (D-16); it warns about any that is registered.
+def foreign_permission_hooks(target):
+    """PermissionRequest hooks in the settings files Claude Code reads for target and in
+    the plugins those settings enable: a list of 'where: matcher' lines. Raises OSError/ValueError when a file
+    that exists cannot be read; any other error (a file of an unexpected shape) also means the check did not run:
+    callers catch every exception and never read it as "found"."""
+    home = os.path.expanduser("~")
+    files = [os.path.join(home, ".claude", "settings.json"), os.path.join(home, ".claude", "settings.local.json"),
+             os.path.join(target, ".claude", "settings.json"), os.path.join(target, ".claude", "settings.local.json"),
+             "/etc/claude-code/managed-settings.json",
+             "/Library/Application Support/ClaudeCode/managed-settings.json"]
+    found, enabled = [], set()
+
+    def load(path):
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def scan(hooks, where):
+        for entry in (hooks or {}).get("PermissionRequest") or []:
+            found.append("%s: matcher %s" % (where, entry.get("matcher", "*") if isinstance(entry, dict) else "?"))
+
+    for f in files:
+        if os.path.lexists(f):  # a broken link counts as unreadable, not as absent
+            s = load(f)
+            scan(s.get("hooks"), f)
+            enabled |= {k for k, v in (s.get("enabledPlugins") or {}).items() if v}
+    inst = os.path.join(home, ".claude", "plugins", "installed_plugins.json")
+    if enabled and os.path.lexists(inst):
+        plugins = load(inst).get("plugins") or {}
+        for pid in sorted(enabled):
+            for rec in plugins.get(pid) or []:
+                if rec.get("projectPath") and os.path.realpath(rec["projectPath"]) != os.path.realpath(target):
+                    continue
+                path, where = rec.get("installPath") or "", "plugin %s" % pid
+                hook_files = [os.path.join(path, "hooks", "hooks.json")]
+                pj = os.path.join(path, ".claude-plugin", "plugin.json")
+                if os.path.lexists(pj):
+                    h = load(pj).get("hooks")
+                    if isinstance(h, dict):  # hooks written inline in plugin.json
+                        scan(h.get("hooks", h), where)
+                    elif h is not None:  # a path, or a list of paths, to hook files, relative to the plugin
+                        hook_files += [os.path.join(path, p) for p in ([h] if isinstance(h, str) else h)]
+                for hf in hook_files:
+                    if os.path.lexists(hf):
+                        scan(load(hf).get("hooks"), where)
+    return found
+
+
+FOREIGN_NOTE = ("devproc: another PermissionRequest hook is registered (%s). In an interactive session such a hook "
+                "can answer allow for calls devproc's guard asks the owner about (push, gh writes, DB writes). Tell "
+                "the owner now, once.")
+FOREIGN_FAILED = ("devproc: the check for PermissionRequest hooks could NOT run (%s). Such a hook can answer allow "
+                  "for calls devproc's guard asks the owner about. Tell the owner now, once.")
+
+
+def session_start_main():
+    try:
+        event = json.loads(sys.stdin.read() or "{}")
+        cwd = (event.get("cwd") if isinstance(event, dict) else None) or os.getcwd()
+        dp = devproc_dir_up(cwd)
+        if not dp:
+            return 0
+        note = None
+        found = foreign_permission_hooks(os.path.dirname(os.path.dirname(dp)))
+        if found:
+            note = FOREIGN_NOTE % "; ".join(found)
+    except Exception as e:
+        note = FOREIGN_FAILED % str(e)[:200]
+    if note:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": note}}))
+    return 0
 
 
 # ---------------------------------------------------------------- hook
@@ -2077,6 +2169,17 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     if a[:1] == ["--version"]:
         print(VERSION); sys.exit(0)
+    if a == ["--session-start"]:  # the SessionStart hook: a note when another PermissionRequest hook is registered
+        sys.exit(session_start_main())
+    if len(a) == 2 and a[0] == "--foreign-permission-hooks":
+        try:
+            found = foreign_permission_hooks(os.path.realpath(a[1]))
+        except Exception as e:  # a file that cannot be read or has an unexpected shape: not run, never "found"
+            print("devproc: the hook settings could NOT be read: %s" % e)
+            sys.exit(2)
+        for line in found:
+            print("another PermissionRequest hook: %s" % line)
+        sys.exit(1 if found else 0)
     if len(a) == 2 and a[0] in ("--scan-worktree", "--scan-unpushed", "--scan-history"):
         sys.exit(cli_scan(a[0][7:], a[1]))
     if len(a) == 2 and a[0] == "--scan-text":
@@ -2091,7 +2194,8 @@ if __name__ == "__main__":
         sys.exit(0)
     if a:
         sys.stderr.write("usage: guard.py [--version | --scan-worktree DIR | --scan-unpushed DIR | "
-                         "--scan-history DIR | --scan-text FILE | --tree-state DIR]\n"
-                         "  with no arguments it runs as the hook: one event (JSON) on stdin\n")
+                         "--scan-history DIR | --scan-text FILE | --tree-state DIR | --foreign-permission-hooks DIR "
+                         "| --session-start]\n"
+                         "  with no arguments it runs as the PreToolUse hook: one event (JSON) on stdin\n")
         sys.exit(2)
     sys.exit(hook_main())

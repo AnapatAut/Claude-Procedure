@@ -1,4 +1,4 @@
 #!/bin/sh
-# devproc unattended mode, the owner's switch: devproc-unattended on | off | status
-# Type it yourself with ! in Claude Code; the devproc guard refuses it from the agent (except status).
+# Old name of `devproc` (status, pause, ship, push, pr), kept for one release (0.2.16). on/off were removed:
+# the owner sets modes with /devproc:mode.
 exec python3 -I "$(dirname "$(readlink -f "$0")")/../scripts/unattended.py" "$@"

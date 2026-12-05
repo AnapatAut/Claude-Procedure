@@ -1,0 +1,4 @@
+#!/bin/sh
+# devproc: devproc status | pause "<reason>" | ship | push | pr  (the owner sets modes with /devproc:mode)
+# The agent may run all of these; the devproc guard asks the owner on ship, push and pr.
+exec python3 -I "$(dirname "$(readlink -f "$0")")/../scripts/unattended.py" "$@"

@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""devproc unattended mode: the owner's switch, and the commands that push the task branch and open its PR.
+"""devproc's modes: the owner's switch (a choice prompt answer), the agent's pause, and the commands that push
+the task branch and open its PR.
 
-    devproc-unattended on | off | status     (the owner types on/off with !, in the project folder)
-    devproc-unattended push [--dry-run]      (push the task branch to origin's recorded push URL)
-    devproc-unattended pr --title T --body-file F [--base B] [--draft] [--dry-run]
+    devproc status                           (the mode of the current task, and who switched it on, when)
+    devproc pause "<reason>"                 (from autonomous or unattended straight to step-gated; never up)
+    devproc push [--dry-run]                 (push the task branch to origin's recorded push URL)
+    devproc pr --title T --body-file F [--base B] [--draft] [--dry-run]
                                              (open the task branch's pull request on origin's recorded repo)
-    devproc-unattended ship --title T --body-file F [--base B] [--draft] [--dry-run]
+    devproc ship --title T --body-file F [--base B] [--draft] [--dry-run]
                                              (push, then open the pull request: one command, one ask)
     unattended.py --hook                     (PostToolUse hook on the choice prompt; event on stdin)
+`devproc-unattended` is the old name of the same command (status, push, pr, ship), kept for one release.
+
+Modes are switched only by the owner's answer to a choice prompt whose header is "Mode" (/devproc:start,
+/devproc:mode): "Step-gated (devproc)", "Autonomous (devproc)" or "Unattended (devproc)". This hook reads the
+answer Claude Code recorded, which the agent cannot set. Autonomous needs TASK.md's mandate Range filled in.
 
 In unattended mode the agent runs the whole task without asks, commits included, on the task's one branch.
 The push and the pull request still need the owner's go: `ship` does both, and the guard asks once and says
@@ -15,10 +22,8 @@ what goes where (`push` and `pr` alone ask too). They build the exact commands t
 no tags, no submodules, git and gh run without GIT_* or GH_REPO/GH_HOST variables) and refuse when git's
 config or hooks changed since switch-on, or when a remote is configured under a URL. A local check cannot
 stop an agent that runs as the same user from steering git another way: the owner's go is the limit.
-Only the owner sets the mandate (.claude/devproc/UNATTENDED, git-excluded): with a command typed with !
-(hooks do not run on those, and the guard refuses the agent's own on/off and writes that touch the
-mandate), or by picking "Unattended (devproc)" in a choice prompt whose header is "Mode" (this hook reads
-the answer Claude Code recorded, which the agent cannot set). The branch comes from the task folder's
+Only the owner sets the mandate (.claude/devproc/UNATTENDED, git-excluded), by picking "Unattended (devproc)" in
+a choice prompt whose header is "Mode" (the guard refuses writes that touch it). The branch comes from the task folder's
 name, never from the agent: 2026-12-04-item-20-x -> item-20-x. A mandate counts only while CURRENT names
 its task, that task is open, the checkout is on its branch, and the repo and origin's one push URL are the
 recorded ones.
@@ -36,8 +41,13 @@ import subprocess
 import sys
 
 LABEL = "Unattended (devproc)"
+LABELS = {"Step-gated (devproc)": "step-gated", "Autonomous (devproc)": "autonomous", LABEL: "unattended"}
 HEADER = "Mode"
 MANDATE = os.path.join(".claude", "devproc", "UNATTENDED")
+AUTONOMOUS = os.path.join(".claude", "devproc", "AUTONOMOUS")
+PAUSED = os.path.join(".claude", "devproc", "PAUSED")
+MODE_LINE = re.compile(r"(?m)^([ \t]*[-*][ \t]*\**Mode\**[ \t]*:\**[ \t]*)[^\n]*$")
+RANGE_LINE = re.compile(r"(?m)^[ \t]*[-*][ \t]*\**Range\**[ \t]*:\**[ \t]*(\S[^\n]*)?$")
 # branches a mandate never names: default, deploy and release branches (the guard has the same list)
 DEFAULT_BRANCHES = ("main", "master", "develop", "dev", "trunk", "gh-pages", "prod", "production", "staging",
                     "release")
@@ -164,7 +174,7 @@ def valid(root, cwd):
         raise Refused("origin's push URL changed since unattended mode was switched on")
     if fingerprint(cwd) != m.get("fingerprint"):
         raise Refused("git's config or hooks changed since unattended mode was switched on: the owner switches "
-                      "it on again (! devproc-unattended on)")
+                      "it on again (/devproc:mode)")
     if git(cwd, "symbolic-ref", "--quiet", "--short", "HEAD") != m["branch"]:
         raise Refused("the checkout is not on the branch %s" % m["branch"])
     return m
@@ -195,7 +205,7 @@ def push(root, cwd, dry):
 
 def pr_cmd(root, cwd, args, prog):
     """The exact gh command for the task branch's pull request; every argument is checked here."""
-    p = argparse.ArgumentParser(prog="devproc-unattended " + prog)
+    p = argparse.ArgumentParser(prog="devproc " + prog)
     p.add_argument("--title", required=True)
     p.add_argument("--body-file", required=True)
     p.add_argument("--base")
@@ -225,8 +235,8 @@ def ship(root, cwd, args, dry):
         return rc
     rc = run(cmd, cwd, dry)
     if rc:  # the branch is on origin now: a second ship would push again for nothing
-        print("devproc-unattended: the branch was pushed, but the pull request was NOT opened (gh exit %d). "
-              "Do not run ship again: fix the cause, then open it with `devproc-unattended pr`." % rc,
+        print("devproc: the branch was pushed, but the pull request was NOT opened (gh exit %d). "
+              "Do not run ship again: fix the cause, then open it with `devproc pr`." % rc,
               file=sys.stderr)
     return rc
 
@@ -262,8 +272,179 @@ def status(root):
         "" if ok else ": the checkout must be on that branch")
 
 
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            m = json.load(f)
+        return m if isinstance(m, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def mode_status(root):
+    """The current task's mode as the switch files give it, and a paused task's previous mode."""
+    lines = [status(root)]
+    try:
+        task = open_task(root)
+    except Refused:
+        task = None
+    a = read_json(os.path.join(root, AUTONOMOUS))
+    if a is not None:
+        if a.get("task") == task:
+            lines.append("autonomous: on for task %s (set by %s at %s)" % (task, a.get("by"), a.get("at")))
+        else:
+            remove(root, AUTONOMOUS)
+            lines.append("autonomous: off (the switch for task %s was removed: it is not the current, open task)"
+                         % a.get("task"))
+    else:
+        lines.append("autonomous: off")
+    p = read_json(os.path.join(root, PAUSED))
+    if p is not None and p.get("task") == task:
+        lines.append("paused at %s from %s mode: %s. The owner restores it by picking it in the Mode question"
+                     % (p.get("at"), p.get("previous"), p.get("reason")))
+    elif p is not None:
+        remove(root, PAUSED)
+    return "\n".join(lines)
+
+
+def remove(root, rel):
+    try:
+        os.remove(os.path.join(root, rel))
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def task_file(root, task):
+    return os.path.join(root, ".claude", "devproc", "tasks", task, "TASK.md")
+
+
+def set_mode_line(root, task, text):
+    """Set TASK.md's `- Mode:` line (added under Profile when missing). Returns False when TASK.md cannot be written."""
+    path = task_file(root, task)
+    try:
+        with open(path, encoding="utf-8") as f:
+            s = f.read()
+        if MODE_LINE.search(s):
+            s = MODE_LINE.sub(lambda m: m.group(1) + text, s, count=1)
+        else:  # under Profile, else under Status, else under the title
+            for anchor in (r"(?m)^(- Profile:[^\n]*\n)", r"(?m)^(- Status:[^\n]*\n)", r"\A([^\n]*\n)"):
+                if re.search(anchor, s):
+                    s = re.sub(anchor, lambda m: m.group(1) + "- Mode: " + text + "\n", s, count=1)
+                    break
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(s)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def range_set(root, task):
+    try:
+        with open(task_file(root, task), encoding="utf-8") as f:
+            m = RANGE_LINE.search(f.read())
+    except OSError:
+        return False
+    return bool(m and m.group(1) and m.group(1).strip())
+
+
+def now():
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def gate_line(root, task, text):
+    """Append a gate line to the task's DECISIONS.md (best effort: the switch files are what counts)."""
+    try:
+        with open(os.path.join(root, ".claude", "devproc", "tasks", task, "DECISIONS.md"), "a", encoding="utf-8") as f:
+            f.write("- %s %s\n" % (now(), text))
+    except OSError:
+        pass
+
+
+def set_mode(root, mode, cwd, by):
+    """Switch the current, open task to mode (step-gated, autonomous, unattended); returns the note for the agent.
+    Raises Refused."""
+    task = open_task(root)
+    if mode == "autonomous" and not range_set(root, task):
+        raise Refused("TASK.md's mandate has no Range yet: write the mandate (range, retry budget, extra stops) from "
+                      "the owner's words, then ask the Mode question again")
+    if mode == "unattended":
+        m = switch_on(root, by, cwd)
+        remove(root, AUTONOMOUS)
+    elif mode == "autonomous":
+        path = os.path.join(root, AUTONOMOUS)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"task": task, "by": by, "at": now()}, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, path)
+        remove(root, MANDATE)
+    else:
+        remove(root, MANDATE)
+        remove(root, AUTONOMOUS)
+    remove(root, PAUSED)
+    set_mode_line(root, task, "%s  (set by the owner's Mode answer at %s)" % (mode, now()))
+    gate_line(root, task, "mode: \"%s\" (the owner's Mode answer, recorded by the hook)"
+              % next(k for k, v in LABELS.items() if v == mode))
+    if mode == "unattended":
+        return ("devproc: unattended mode is on for task %s, branch %s. Switch to that branch first (git switch -c "
+                "%s), then run the whole task without asking for each step: take the Recommended option for questions "
+                "and decisions and record them as auto-taken; still stop on the hard stops (security finding, shared "
+                "or production DB write, deploy or tracker Done, environment failure). Commit only after a clean "
+                "/devproc:verify made after your last change (the guard refuses otherwise). At the end, push and "
+                "open the pull request with `devproc ship --title T --body-file F`: one ask to the owner; everything "
+                "else asks as before, and leaks are still denied. Changing git's config or hooks ends the mandate. If "
+                "something feels wrong, run `devproc pause \"<reason>\"` and tell the owner. The owner changes the mode "
+                "with /devproc:mode." % (m["task"], m["branch"], m["branch"]))
+    if mode == "autonomous":
+        return ("devproc: autonomous mode is on for task %s, under the mandate in TASK.md: the step gates it covers are "
+                "not asked; questions, decisions and the stop list still ask. If something feels wrong, run "
+                "`devproc pause \"<reason>\"` and tell the owner. The owner changes the mode with /devproc:mode."
+                % task)
+    return "devproc: task %s is step-gated: every step, question and decision asks the owner." % task
+
+
+def pause(root, reason):
+    """Switch the current task down to step-gated (never up), recording why and the previous mode."""
+    if not reason.strip():
+        raise Refused("give the reason: devproc pause \"<reason>\"")
+    task = open_task(root)
+    previous = None
+    for name, rel in (("unattended", MANDATE), ("autonomous", AUTONOMOUS)):
+        m = read_json(os.path.join(root, rel))
+        if m is not None and m.get("task") == task:  # a file left from another task is not this task's mode
+            previous = name
+            break
+    if previous is None:
+        return "devproc: task %s is already step-gated; nothing to pause" % task
+    remove(root, MANDATE)
+    remove(root, AUTONOMOUS)
+    path = os.path.join(root, PAUSED)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump({"task": task, "previous": previous, "reason": " ".join(reason.split())[:500], "at": now()}, f,
+                  indent=2)
+        f.write("\n")
+    os.replace(path + ".tmp", path)
+    set_mode_line(root, task, "step-gated  (paused by the agent at %s, was %s)" % (now(), previous))
+    gate_line(root, task, "paused by the agent (was %s): %s" % (previous, " ".join(reason.split())[:500]))
+    return ("devproc: task %s paused: %s mode is off, every step now asks the owner. Tell the owner why. Once the "
+            "issue is settled, ask the Mode question once (header Mode, the three labels, \"%s\" first and marked "
+            "Recommended; \"Step-gated (devproc)\" means stay step-gated); "
+            "only the owner's pick switches it back." % (task, previous,
+                                                         next(k for k, v in LABELS.items() if v == previous)))
+
+
+def label_mode(answer):
+    """The mode a Mode answer picks: one of LABELS, also with " (Recommended)" after it; else None."""
+    if not isinstance(answer, str):
+        return None
+    return LABELS.get(re.sub(r"\s*\(Recommended\)\s*$", "", answer.strip()))
+
+
 def hook(raw):
-    """PostToolUse on the choice prompt: set the mandate when the owner picked LABEL for a "Mode" question."""
+    """PostToolUse on the choice prompt: switch the mode when the owner picked one of LABELS for a "Mode" question."""
     try:
         ev = json.loads(raw)
     except ValueError:
@@ -272,25 +453,23 @@ def hook(raw):
         return 0
     questions = (ev.get("tool_input") or {}).get("questions") or []
     answers = (ev.get("tool_response") or {}).get("answers") or {}
-    if not any(isinstance(q, dict) and q.get("header") == HEADER and answers.get(q.get("question")) == LABEL
-               for q in questions):
-        return 0
+    given = [answers.get(q.get("question")) for q in questions if isinstance(q, dict) and q.get("header") == HEADER]
+    picked = [label_mode(a) for a in given if label_mode(a)]
     cwd = ev.get("cwd") or os.getcwd()
     root = devproc_root(cwd)
-    if root is None:
+    if root is None or not given:
         return 0
-    try:
-        m = switch_on(root, "the owner's choice prompt", cwd)
-        note = ("devproc: unattended mode is on for task %s, branch %s. Switch to that branch first (git switch -c "
-                "%s), then run the whole task without asking for each step: take the Recommended option for questions "
-                "and decisions and record them as auto-taken; still stop on the hard stops (security finding, shared "
-                "or production DB write, deploy or tracker Done, environment failure). Commit only after a clean "
-                "/devproc:verify made after your last change (the guard refuses otherwise). At the end, push and open "
-                "the pull request with `devproc-unattended ship --title T --body-file F`: one ask to the owner; "
-                "everything else asks as before, and leaks are still denied. Changing git's config or hooks ends the mandate. The owner switches it off with: "
-                "! devproc-unattended off" % (m["task"], m["branch"], m["branch"]))
-    except Refused as e:
-        note = "devproc: unattended mode was NOT switched on: %s." % e
+    if len(picked) != 1 or len(given) != 1:
+        note = ("devproc: the Mode answer was not one of %s, so the mode is unchanged. Ask the Mode question again "
+                "if the owner wants another mode." % ", ".join('"%s"' % k for k in LABELS))
+    else:
+        try:
+            note = set_mode(root, picked[0], cwd, "the owner's choice prompt")
+        except Refused as e:
+            note = "devproc: could not switch to %s mode: %s. The mode is unchanged." % (picked[0], e)
+        except OSError as e:  # a switch file could not be written: say so, the owner's pick is not lost silently
+            note = ("devproc: could not switch to %s mode: a file could not be written (%s). Check `devproc status`."
+                    % (picked[0], e))
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
     return 0
 
@@ -300,35 +479,31 @@ def main(argv):
         return hook(sys.stdin.read())
     dry = "--dry-run" in argv
     argv = [a for a in argv if a != "--dry-run"]
-    if (not argv or argv[0] not in ("on", "off", "status", "push", "pr", "ship")
-            or (argv[0] not in ("pr", "ship") and len(argv) != 1)):
+    if (not argv or argv[0] not in ("status", "pause", "push", "pr", "ship")
+            or (argv[0] in ("status", "push") and len(argv) != 1) or (argv[0] == "pause" and len(argv) != 2)):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
+        if argv[:1] in (["on"], ["off"]):
+            print("devproc: on and off were removed in 0.2.16: the owner sets the mode with /devproc:mode",
+                  file=sys.stderr)
         return 2
     cwd = os.getcwd()
     root = devproc_root(cwd)
     if root is None:
-        print("devproc-unattended: not in a devproc folder (no .claude/devproc/config.json)", file=sys.stderr)
+        print("devproc: not in a devproc folder (no .claude/devproc/config.json)", file=sys.stderr)
         return 2
     try:
-        if argv[0] == "on":
-            m = switch_on(root, "the owner's command", cwd)
-            print("unattended: on for task %s, branch %s. Switch off: ! devproc-unattended off" % (m["task"], m["branch"]))
-        elif argv[0] == "off":
-            try:
-                os.remove(os.path.join(root, MANDATE))
-                print("unattended: off")
-            except FileNotFoundError:
-                print("unattended: was already off")
-        elif argv[0] == "push":
+        if argv[0] == "push":
             return 1 if push(root, cwd, dry) else 0
         elif argv[0] == "pr":
             return 1 if pr(root, cwd, argv[1:], dry) else 0
         elif argv[0] == "ship":
             return 1 if ship(root, cwd, argv[1:], dry) else 0
+        elif argv[0] == "pause":
+            print(pause(root, argv[1]))
         else:
-            print(status(root))
+            print(mode_status(root))
     except Refused as e:
-        print("devproc-unattended: refused: %s" % e, file=sys.stderr)
+        print("devproc: refused: %s" % e, file=sys.stderr)
         return 1
     return 0
 

@@ -19,8 +19,9 @@ ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
 LABEL = "Unattended (devproc)"
 
 MUTANTS = [
-    ("header not checked", 'q.get("header") == HEADER and ', ""),
-    ("label not checked", "answers.get(q.get(\"question\")) == LABEL", "answers.get(q.get(\"question\"))"),
+    ("header not checked", 'if isinstance(q, dict) and q.get("header") == HEADER]', "if isinstance(q, dict)]"),
+    ("label not checked", "    picked = [label_mode(a) for a in given if label_mode(a)]",
+     '    picked = [label_mode(a) or "unattended" for a in given if a]'),
     ("answers read from the agent's input", '(ev.get("tool_response") or {}).get("answers")', '(ev.get("tool_input") or {}).get("answers")'),
     ("closed task accepted", 'if m is not None and m.group(1).lower() != "open":', "if False:"),
     ("default branch accepted", "if branch in DEFAULT_BRANCHES or", "if False or"),
@@ -52,6 +53,29 @@ MUTANTS = [
     ("base not checked", '    if a.base is not None and not re.match', '    if False and a.base is not None and not re.match'),
     ("status keeps a stale mandate", "    except Refused as e:\n        try:\n            os.remove(path)\n",
      "    except Refused as e:\n        try:\n            pass\n"),
+    # item 25/27 (0.2.16): the three Mode labels, autonomous, pause; on/off removed
+    ("autonomous without a Range", '    if mode == "autonomous" and not range_set(root, task):', "    if False:"),
+    ("step-gated keeps the switch files", "    else:\n        remove(root, MANDATE)\n        remove(root, AUTONOMOUS)\n",
+     "    else:\n        pass\n"),
+    ("unattended keeps autonomous", "        m = switch_on(root, by, cwd)\n        remove(root, AUTONOMOUS)\n",
+     "        m = switch_on(root, by, cwd)\n"),
+    ("pause keeps the switch", "    remove(root, MANDATE)\n    remove(root, AUTONOMOUS)\n    path = os.path.join(root, PAUSED)",
+     "    path = os.path.join(root, PAUSED)"),
+    ("pause without a reason", "    if not reason.strip():\n        raise Refused", "    if False:\n        raise Refused"),
+    ("pause forgets the previous mode", '"previous": previous, "reason"', '"previous": None, "reason"'),
+    ("restore keeps the pause record", "    remove(root, PAUSED)\n    set_mode_line(", "    set_mode_line("),
+    ("on/off still accepted", 'argv[0] not in ("status", "pause", "push", "pr", "ship")',
+     'argv[0] not in ("status", "pause", "push", "pr", "ship", "on", "off")'),
+    ("Mode line not set", '    set_mode_line(root, task, "%s  (set by the owner\'s Mode answer at %s)" % (mode, now()))\n',
+     "    pass\n"),
+    ("two Mode answers accepted", "    if len(picked) != 1 or len(given) != 1:", "    if not picked:"),
+    ("Recommended mark not stripped", 're.sub(r"\\s*\\(Recommended\\)\\s*$", "", answer.strip())', "answer.strip()"),
+    ("a typed Mode answer said nothing", "    if root is None or not given:", "    if root is None or not picked:"),
+    ("pause takes another task's switch", '        if m is not None and m.get("task") == task:', "        if m is not None:"),
+    ("gate lines not written", '            f.write("- %s %s\\n" % (now(), text))', "            pass"),
+    ("a write failure lost silently", "        except OSError as e:  # a switch file could not be written",
+     "        except ZeroDivisionError as e:  # a switch file could not be written"),
+    ("status keeps a stale autonomous switch", '        if a.get("task") == task:', "        if True:"),
 ]
 
 
@@ -111,12 +135,39 @@ def event(cwd, header="Mode", picked=LABEL, forged=None):
                        "tool_input": tin, "tool_response": {"questions": [q], "answers": {"Which mode?": picked}}})
 
 
-def mandate(d):
+def mandate(d, name="UNATTENDED"):
     try:
-        with open(os.path.join(d, ".claude", "devproc", "UNATTENDED")) as f:
+        with open(os.path.join(d, ".claude", "devproc", name)) as f:
             return json.load(f)
     except OSError:
         return None
+
+
+def write_switch(d, name, data):
+    with open(os.path.join(d, ".claude", "devproc", name), "w") as f:
+        json.dump(data, f)
+
+
+def switch(script, d, picked=LABEL):
+    """The owner's switch since 0.2.16: the hook reads the owner's answer to the Mode question."""
+    return run(script, ["--hook"], d, event(d, picked=picked))
+
+
+def decisions_md(d, task="2026-12-04-item-9-x"):
+    try:
+        with open(os.path.join(d, ".claude", "devproc", "tasks", task, "DECISIONS.md")) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def task_md(d, text=None, task="2026-12-04-item-9-x"):
+    p = os.path.join(d, ".claude", "devproc", "tasks", task, "TASK.md")
+    if text is not None:
+        with open(p, "w") as f:
+            f.write(text)
+    with open(p) as f:
+        return f.read()
 
 
 def cases(script):
@@ -145,47 +196,51 @@ def cases(script):
         check("hook: forged input answer, real answer Step-gated -> nothing", rc == 0 and mandate(d) is None, out)
         d = project(root, "p5", status="closed 2026-12-04T10:00:00+07:00 at abc")
         rc, out = run(script, ["--hook"], d, event(d))
-        check("hook: closed task -> refused, said", rc == 0 and mandate(d) is None and "NOT switched on" in out, out)
+        check("hook: closed task -> refused, said", rc == 0 and mandate(d) is None and "could not switch to unattended mode" in out, out)
         d = project(root, "p6", task="2026-12-04-main", on_branch=False)
         rc, out = run(script, ["--hook"], d, event(d))
-        check("hook: task folder giving main -> refused", rc == 0 and mandate(d) is None and "NOT switched on" in out, out)
+        check("hook: task folder giving main -> refused", rc == 0 and mandate(d) is None and "could not switch to unattended mode" in out, out)
         d = project(root, "p7")
         rc, out = run(script, ["--hook"], d, "not json")
         check("hook: bad event -> nothing", rc == 0 and mandate(d) is None, out)
         d = project(root, "p8")
-        rc, out = run(script, ["on"], d)
-        check("on: exit 0, mandate written", rc == 0 and mandate(d) is not None, out)
+        rc, out = switch(script, d)
+        check("switch: exit 0, mandate written, Mode line set", rc == 0 and mandate(d) is not None
+              and "- Mode: unattended" in task_md(d), out)
         rc, out = run(script, ["status"], d)
         check("status: on", rc == 0 and out.startswith("unattended: on"), out)
         sh("git", "switch", "-q", "main", cwd=d)
         rc, out = run(script, ["status"], d)
         check("status: not valid off the task branch", rc == 0 and "not valid now" in out, out)
-        rc, out = run(script, ["off"], d)
-        check("off: removed", rc == 0 and mandate(d) is None, out)
+        rc, out = switch(script, d, picked="Step-gated (devproc)")
+        check("owner picks Step-gated: mandate removed, Mode line step-gated", rc == 0 and mandate(d) is None
+              and "- Mode: step-gated" in task_md(d) and "is step-gated" in out, out)
         rc, out = run(script, ["status"], d)
-        check("status: off", rc == 0 and out.strip() == "unattended: off", out)
+        check("status: off", rc == 0 and out.strip() == "unattended: off\nautonomous: off", out)
         d = project(root, "p10")
         sh("git", "switch", "-q", "-c", "elsewhere", cwd=d)
-        rc, out = run(script, ["on"], d)
+        rc, out = switch(script, d)
         m = mandate(d)
         check("on: branch comes from the task, not the checkout", rc == 0 and m is not None
               and m.get("branch") == "item-9-x", out)
         d = project(root, "p11")
-        run(script, ["on"], d)
+        switch(script, d)
         with open(os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x", "TASK.md"), "w") as f:
             f.write("# Task: t\n- Status: closed 2026-12-04T10:00:00+07:00 at abc\n")
         rc, out = run(script, ["status"], d)
         check("status: task closed -> mandate removed, off", rc == 0 and mandate(d) is None
               and out.startswith("unattended: off (the mandate"), out)
         d = project(root, "p12", origin=False)
-        rc, out = run(script, ["on"], d)
-        check("on: no origin remote -> exit 1", rc == 1 and mandate(d) is None and "(it has 0)" in out, out)
+        rc, out = switch(script, d)
+        check("switch: no origin remote -> refused, said", rc == 0 and mandate(d) is None and "(it has 0)" in out
+              and "could not switch to unattended mode" in out, out)
         d = project(root, "p13", task="2026-12-04-develop")
-        rc, out = run(script, ["on"], d)
-        check("on: a deploy branch name -> exit 1", rc == 1 and mandate(d) is None, out)
+        rc, out = switch(script, d)
+        check("switch: a deploy branch name -> refused", rc == 0 and mandate(d) is None and "could not switch to unattended mode" in out,
+              out)
         # push and pr: the exact commands, nothing config can steer
         d = started(root, "q1")
-        run(script, ["on"], d)
+        switch(script, d)
         rc, out = run(script, ["push"], d)
         check("push: the task branch reaches origin", rc == 0 and remote_ref(d, "refs/heads/item-9-x") is not None, out)
         rc, out = run(script, ["push"], d, env=dict(ENV, GIT_DIR="/nonexistent", GIT_WORK_TREE="/nonexistent"))
@@ -195,7 +250,7 @@ def cases(script):
         check("push: off the task branch -> exit 1", rc == 1 and "not on the branch" in out, out)
         d = started(root, "q2")
         main0 = remote_ref(d, "refs/heads/main")
-        run(script, ["on"], d)
+        switch(script, d)
         sh("git", "config", "remote.origin.push", "refs/heads/item-9-x:refs/heads/main", cwd=d)
         rc, out = run(script, ["push"], d)
         check("push: config changed after switch-on -> exit 1", rc == 1 and "config or hooks changed" in out
@@ -205,13 +260,13 @@ def cases(script):
         sh("git", "config", "remote.origin.push", "refs/heads/item-9-x:refs/heads/main", cwd=d)
         sh("git", "config", "push.followTags", "true", cwd=d)
         sh("git", "tag", "-a", "-m", "t", "v9.9.9", cwd=d)
-        run(script, ["on"], d)
+        switch(script, d)
         rc, out = run(script, ["push"], d)
         check("push: a push refspec and followTags set before switch-on are not used", rc == 0
               and remote_ref(d, "refs/heads/main") == main0 and remote_ref(d, "refs/heads/item-9-x") is not None
               and remote_ref(d, "refs/tags/v9.9.9") is None, out)
         d = started(root, "q4")
-        run(script, ["on"], d)
+        switch(script, d)
         with open(os.path.join(d, ".git", "hooks", "pre-push"), "w") as f:
             f.write("#!/bin/sh\nexit 0\n")
         rc, out = run(script, ["push"], d)
@@ -219,26 +274,26 @@ def cases(script):
         d = started(root, "q5")
         sh("git", "config", "--add", "remote.origin.pushurl", d + ".git", cwd=d)
         sh("git", "config", "--add", "remote.origin.pushurl", os.path.join(root, "elsewhere.git"), cwd=d)
-        rc, out = run(script, ["on"], d)
-        check("on: two push URLs -> exit 1", rc == 1 and mandate(d) is None and "exactly one push URL" in out, out)
+        rc, out = switch(script, d)
+        check("switch: two push URLs -> refused", rc == 0 and mandate(d) is None and "exactly one push URL" in out, out)
         d = started(root, "q6")
         sh("git", "remote", "set-url", "origin", "https://github.com/example/demo.git", cwd=d)
         sh("git", "remote", "set-url", "--push", "origin", d + ".git", cwd=d)
         with open(os.path.join(d, "b.md"), "w") as f:
             f.write("Work.\n")
-        run(script, ["on"], d)
+        switch(script, d)
         rc, out = run(script, ["pr", "--title", "T", "--body-file", "b.md", "--draft", "--dry-run"], d)
         check("pr: the recorded repo and the task branch", rc == 0 and "gh pr create --repo example/demo --head "
               "item-9-x --title T --body-file b.md --draft" in out, out)
         d = started(root, "q7")
         with open(os.path.join(d, "b.md"), "w") as f:
             f.write("Work.\n")
-        run(script, ["on"], d)
+        switch(script, d)
         rc, out = run(script, ["pr", "--title", "T", "--body-file", "b.md", "--dry-run"], d)
         check("pr: origin not on GitHub -> exit 1", rc == 1 and "not a GitHub repo" in out, out)
         # review round 3 (T1, T5): what the push and pr commands refuse, each with a planted defect
         d = started(root, "r1")
-        run(script, ["on"], d)
+        switch(script, d)
         rc, out = run(script, ["push", "--dry-run"], d)
         check("push: the exact command (no tags, no submodules, explicit refspec)", rc == 0 and "would run: git push "
               "--no-follow-tags --recurse-submodules=no %s.git HEAD:refs/heads/item-9-x" % d in out, out)
@@ -246,7 +301,7 @@ def cases(script):
         evil = os.path.join(root, "evil-r2.git")
         sh("git", "init", "-q", "--bare", evil, cwd=root)
         sh("git", "config", "remote.%s.git.pushurl" % d, evil, cwd=d)
-        run(script, ["on"], d)
+        switch(script, d)
         rc, out = run(script, ["push"], d)
         check("push: a remote configured under a URL -> exit 1", rc == 1 and "configured under a URL" in out
               and remote_ref(os.path.join(root, "evil-r2"), "refs/heads/item-9-x") is None, out)
@@ -255,12 +310,12 @@ def cases(script):
         sh("git", "init", "-q", "--bare", f, cwd=root)
         sh("git", "config", "url.%s.pushInsteadOf" % e, d + ".git", cwd=d)
         sh("git", "config", "url.file://%s.insteadOf" % f, e, cwd=d)
-        run(script, ["on"], d)
+        switch(script, d)
         rc, out = run(script, ["push"], d)
         check("push: an insteadOf rule on the recorded URL -> exit 1", rc == 1 and "insteadOf" in out
               and remote_ref(os.path.join(root, "f-r3"), "refs/heads/item-9-x") is None, out)
         d = started(root, "r4")
-        run(script, ["on"], d)
+        switch(script, d)
         m = mandate(d)
         m["repo"] = os.path.join(root, "other", ".git")
         with open(os.path.join(d, ".claude", "devproc", "UNATTENDED"), "w") as fh:
@@ -268,7 +323,7 @@ def cases(script):
         rc, out = run(script, ["push"], d)
         check("push: mandate for another repo -> exit 1", rc == 1 and "another repo" in out, out)
         d = started(root, "r5")
-        run(script, ["on"], d)
+        switch(script, d)
         sh("git", "init", "-q", "--bare", os.path.join(root, "r5-new.git"), cwd=root)
         sh("git", "remote", "set-url", "--push", "origin", os.path.join(root, "r5-new.git"), cwd=d)
         rc, out = run(script, ["push"], d)
@@ -278,7 +333,7 @@ def cases(script):
         sh("git", "remote", "set-url", "--push", "origin", d + ".git", cwd=d)
         with open(os.path.join(d, "b.md"), "w") as fh:
             fh.write("Work.\n")
-        run(script, ["on"], d)
+        switch(script, d)
         rc, out = run(script, ["pr", "--title", "T", "--body-file", "nope.md", "--dry-run"], d)
         check("pr: a missing body file -> exit 1", rc == 1 and "no such body file" in out, out)
         rc, out = run(script, ["pr", "--title", "T", "--body-file", "b.md", "--base", "a b", "--dry-run"], d)
@@ -322,20 +377,106 @@ def cases(script):
         d = started(root, "r7")
         with open(os.path.join(d, "b.md"), "w") as fh:
             fh.write("Work.\n")
-        run(script, ["on"], d)
+        switch(script, d)
         rc, out = run(script, ["ship", "--title", "T", "--body-file", "b.md"], d, env=fenv)
         check("ship: origin not on GitHub pushes nothing", rc == 1 and "not a GitHub repo" in out
               and remote_ref(d, "refs/heads/item-9-x") is None, out)
         d = project(root, "p9", status="parked 2026-12-04: x")
-        rc, out = run(script, ["on"], d)
-        check("on: parked task -> exit 1", rc == 1 and mandate(d) is None, out)
+        rc, out = switch(script, d)
+        check("switch: parked task -> refused", rc == 0 and mandate(d) is None and "could not switch to unattended mode" in out, out)
         plain = os.path.join(root, "plain")
         os.makedirs(plain)
         sh("git", "init", "-q", cwd=plain)
-        rc, out = run(script, ["on"], plain)
-        check("on: not a devproc folder -> exit 2", rc == 2, out)
+        rc, out = run(script, ["status"], plain)
+        check("status: not a devproc folder -> exit 2", rc == 2, out)
         rc, out = run(script, ["sideways"], plain)
         check("usage error -> exit 2", rc == 2, out)
+        # item 25/27 (0.2.16): on/off removed; the three Mode labels; autonomous; pause
+        d = project(root, "m1")
+        for word in ("on", "off"):
+            rc, out = run(script, [word], d)
+            check("%s: removed, exit 2, says /devproc:mode" % word, rc == 2 and mandate(d) is None
+                  and "/devproc:mode" in out, out)
+        rc, out = switch(script, d, picked="Autonomous (devproc)")
+        check("autonomous with an empty Range -> refused, said", rc == 0 and mandate(d, "AUTONOMOUS") is None
+              and "no Range" in out, out)
+        task_md(d, "# Task: t\n- Profile: Standard\n- Mode: step-gated  (x)\n- Status: open\n\n## Mandate\n"
+                   "- Range: units 3-5\n")
+        rc, out = switch(script, d, picked="Autonomous (devproc)")
+        a = mandate(d, "AUTONOMOUS")
+        check("autonomous: switch file for the task, Mode line, note", rc == 0 and a is not None
+              and a.get("task") == "2026-12-04-item-9-x" and "- Mode: autonomous" in task_md(d)
+              and "autonomous mode is on" in out, out)
+        check("autonomous: a gate line naming the owner's answer", 'mode: "Autonomous (devproc)" (the owner\'s Mode '
+              'answer' in decisions_md(d), decisions_md(d)[-300:])
+        rc, out = run(script, ["status"], d)
+        check("status: autonomous on", rc == 0 and "autonomous: on for task 2026-12-04-item-9-x" in out, out)
+        rc, out = switch(script, d)
+        check("unattended replaces autonomous", rc == 0 and mandate(d) is not None and mandate(d, "AUTONOMOUS") is None,
+              out)
+        rc, out = run(script, ["pause"], d)
+        check("pause without a reason -> exit 2", rc == 2 and mandate(d) is not None, out)
+        rc, out = run(script, ["pause", "  "], d)
+        check("pause with an empty reason -> refused", rc == 1 and mandate(d) is not None, out)
+        rc, out = run(script, ["pause", "a test went red twice"], d)
+        check("pause: a gate line with the reason", "paused by the agent (was unattended): a test went red twice"
+              in decisions_md(d), decisions_md(d)[-300:])
+        p = mandate(d, "PAUSED")
+        check("pause: down to step-gated, reason and previous mode kept", rc == 0 and mandate(d) is None
+              and mandate(d, "AUTONOMOUS") is None and p is not None and p.get("previous") == "unattended"
+              and p.get("reason") == "a test went red twice" and "- Mode: step-gated" in task_md(d)
+              and "Unattended (devproc)" in out, out)
+        rc, out = run(script, ["status"], d)
+        check("status: says paused, from which mode, why", rc == 0 and "paused at" in out and "from unattended mode"
+              in out, out)
+        rc, out = run(script, ["pause", "again"], d)
+        check("pause when step-gated: nothing to pause", rc == 0 and "already step-gated" in out, out)
+        rc, out = switch(script, d, picked="Autonomous (devproc)")
+        check("restore on the owner's pick removes the pause record", rc == 0 and mandate(d, "AUTONOMOUS") is not None
+              and mandate(d, "PAUSED") is None, out)
+        rc, out = run(script, ["pause", "check"], d)
+        check("pause from autonomous", rc == 0 and mandate(d, "AUTONOMOUS") is None
+              and (mandate(d, "PAUSED") or {}).get("previous") == "autonomous", out)
+        d = project(root, "m2")
+        task_md(d, "# Task: t\n- Status: open\n- Range: r\n")
+        switch(script, d, picked="Autonomous (devproc)")
+        task_md(d, "# Task: t\n- Status: closed 2026-12-05T10:00:00+07:00 at abc\n- Range: r\n")
+        rc, out = run(script, ["status"], d)
+        check("status: a closed task's autonomous switch is removed", rc == 0 and mandate(d, "AUTONOMOUS") is None
+              and "autonomous: off (the switch" in out, out)
+        d = project(root, "m3")
+        two = json.loads(event(d))
+        q2 = dict(two["tool_input"]["questions"][0], question="Again?")
+        two["tool_input"]["questions"].append(q2)
+        two["tool_response"]["answers"]["Again?"] = "Step-gated (devproc)"
+        rc, out = run(script, ["--hook"], d, json.dumps(two))
+        check("two Mode answers in one prompt -> no switch, said", rc == 0 and mandate(d) is None
+              and "mode is unchanged" in out, out)
+        # review round 1, S6: the Recommended mark on a label still switches; a typed answer says it did not
+        d = project(root, "m4")
+        rc, out = switch(script, d, picked=LABEL + " (Recommended)")
+        check("S6 a label marked (Recommended) switches", rc == 0 and mandate(d) is not None, out)
+        d = project(root, "m5")
+        rc, out = switch(script, d, picked="Autonomous please")
+        check("S6 a typed Mode answer -> no switch, said", rc == 0 and mandate(d) is None
+              and mandate(d, "AUTONOMOUS") is None and "mode is unchanged" in out, out)
+        # review round 1, N2: a switch file left from another task is not this task's previous mode
+        d = project(root, "m6")
+        write_switch(d, "UNATTENDED", {"task": "2026-12-01-item-1-old"})
+        rc, out = run(script, ["pause", "a red test"], d)
+        check("N2 pause with another task's switch -> nothing to pause", rc == 0 and "nothing to pause" in out
+              and not os.path.exists(os.path.join(d, ".claude", "devproc", "PAUSED")), out)
+        # review round 3: a switch file that cannot be written is said, not lost silently
+        d = project(root, "m7")
+        task_md(d, "# Task: t\n- Profile: Standard\n- Mode: step-gated  (x)\n- Status: open\n\n## Mandate\n"
+                   "- Range: units 3-5\n")
+        dpm = os.path.join(d, ".claude", "devproc")
+        os.chmod(dpm, 0o555)
+        try:
+            rc, out = switch(script, d, picked="Autonomous (devproc)")
+        finally:
+            os.chmod(dpm, 0o755)
+        check("a switch file that cannot be written -> said", rc == 0 and "could not be written" in out, out)
     finally:
         shutil.rmtree(root)
     print("unattended-test: %d/%d passed" % (sum(results), len(results)))
