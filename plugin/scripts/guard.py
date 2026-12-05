@@ -47,8 +47,9 @@ import socket
 import shutil
 import subprocess
 import sys
+import time
 
-VERSION = "0.2.16"
+VERSION = "0.2.17"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -1470,8 +1471,11 @@ MANDATE_PROGS = ("devproc", "devproc-unattended", "unattended.py")
 # the command's subcommands the agent may run: status reads; pause only switches down (to step-gated); push, pr
 # and ship only in the exact form mandate_cmd checks
 MANDATE_AGENT_SUBS = ("status", "pause", "push", "pr", "ship")
-# the owner's switch files in .claude/devproc/: unattended and autonomous mode, and the record of a pause
-SWITCH_FILES = ("UNATTENDED", "AUTONOMOUS", "PAUSED")
+# the owner's switch files in .claude/devproc/: unattended and autonomous mode, the record of a pause, and the
+# one-time pass for a push the owner clicked (item 25)
+SWITCH_FILES = ("UNATTENDED", "AUTONOMOUS", "PAUSED", "PUSHPASS")
+# the only push a pass lets through: git push <remote> <ref> [<ref> ...], no options, nothing else in the command
+PLAIN_PUSH = re.compile(r"git push ([A-Za-z0-9_][A-Za-z0-9._-]*)((?: [A-Za-z0-9_][A-Za-z0-9._/-]*)+)")
 PROG_TEXT = re.compile(r"devproc-unattended|unattended\.py|(?<![\w./-])devproc(?![\w./-])")
 # commands that only read the files they name (a redirect onto the mandate is still refused)
 MANDATE_READERS = {"grep", "rg", "cat", "head", "tail", "less", "more", "ls", "stat", "file", "wc", "diff", "cmp",
@@ -1490,8 +1494,8 @@ OWN_SWITCHES = {name: os.path.realpath(os.path.join(os.path.dirname(os.path.absp
 MANDATE_DENY = ("devproc (modes): only the owner switches autonomous or unattended mode on, by picking it in a "
                 "choice prompt with the header Mode (/devproc:mode). The agent may read the state (devproc status), "
                 "switch the task down to step-gated (devproc pause \"<reason>\"), and use `devproc ship`, `push` "
-                "and `pr`, but not write, move or remove .claude/devproc/UNATTENDED, AUTONOMOUS or PAUSED, or run "
-                "any other subcommand or the hook.")
+                "and `pr`, but not write, move or remove .claude/devproc/UNATTENDED, AUTONOMOUS, PAUSED or PUSHPASS "
+                "(the owner's push pass), or run any other subcommand or the hook.")
 
 
 def mandate_stale(dp, name="UNATTENDED"):
@@ -1505,6 +1509,9 @@ def mandate_stale(dp, name="UNATTENDED"):
     try:
         with open(path, encoding="utf-8") as f:
             m = json.load(f)
+        if name == "PUSHPASS" and not (isinstance(m, dict) and isinstance(m.get("expires"), int)
+                                       and time.time() <= m["expires"]):
+            return True  # a push pass lasts 10 minutes
         with open(os.path.join(dp, "CURRENT"), encoding="utf-8", errors="replace") as f:
             name = f.read().strip()
         with open(os.path.join(dp, "tasks", name, "TASK.md"), encoding="utf-8", errors="replace") as f:
@@ -1516,14 +1523,87 @@ def mandate_stale(dp, name="UNATTENDED"):
 
 
 def burn_stale_mandate(dp):
-    """Delete a stale switch file (UNATTENDED, AUTONOMOUS, PAUSED), so a task that is closed or parked and later
-    set back to open does not get it back: the owner switches the mode on again."""
+    """Delete a stale switch file (UNATTENDED, AUTONOMOUS, PAUSED, an expired PUSHPASS), so a task that is closed
+    or parked and later set back to open does not get it back: the owner switches the mode on again."""
     for name in SWITCH_FILES:
         if mandate_stale(dp, name):
             try:
                 os.remove(os.path.join(dp, name))
             except OSError:
                 pass
+
+
+def pass_git(cwd, *args):
+    """git's stdout as text, or None; without GIT_* variables (as unattended.py runs it, so both see the same)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    r = subprocess.run(["git", "-C", cwd] + list(args), capture_output=True, text=True, timeout=GIT_TIMEOUT, env=env)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def pass_fingerprint(cwd):
+    """unattended.py's fingerprint(): git's config (every scope, branch.* left out) and the hooks git would run."""
+    h = hashlib.sha256()
+    for line in sorted((pass_git(cwd, "config", "--list", "--show-scope") or "").splitlines()):
+        if not line.split("\t", 1)[-1].lower().startswith("branch."):
+            h.update(line.encode() + b"\n")
+    hooks = pass_git(cwd, "rev-parse", "--path-format=absolute", "--git-path", "hooks")
+    if hooks and os.path.isdir(hooks):
+        for name in sorted(os.listdir(hooks)):
+            p = os.path.join(hooks, name)
+            if name.endswith(".sample") or not os.path.isfile(p):
+                continue
+            h.update(b"hook " + name.encode() + b"\n")
+            with open(p, "rb") as f:
+                h.update(hashlib.sha256(f.read()).digest())
+    return h.hexdigest()
+
+
+def pass_full_ref(cwd, name):
+    """unattended.py's full_ref(): refs/heads/<name> or refs/tags/<name> (or the full name), else None."""
+    if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$", name) or ".." in name or name.endswith((".lock", "/")):
+        return None
+    if name.startswith("refs/"):
+        names = [name] if name.startswith(("refs/heads/", "refs/tags/")) else []
+    else:
+        names = ["refs/heads/" + name, "refs/tags/" + name]
+    found = [n for n in names if pass_git(cwd, "rev-parse", "--verify", "-q", n)]
+    return found[0] if len(found) == 1 else None
+
+
+def push_pass_allow(cmd, cwd):
+    """The allow reason when the owner's one-time push pass (.claude/devproc/PUSHPASS, written by the Push click
+    hook) is for exactly this plain push, now: the pass is deleted first. Else None: the push asks as before."""
+    m = PLAIN_PUSH.fullmatch(cmd)
+    if not m:
+        return None
+    dp = devproc_dir_up(cwd)
+    if not dp:
+        return None
+    path = os.path.join(dp, "PUSHPASS")
+    # an expired pass or another task's was deleted by burn_stale_mandate at the start of this call; one it could
+    # not delete cannot be removed below either, so it lets nothing through
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        p = json.load(f)
+    refs = {}
+    for name in m.group(2).split():
+        full = pass_full_ref(cwd, name)
+        if full is None:
+            return None
+        refs[full] = pass_git(cwd, "rev-parse", "--verify", "-q", full)
+    common = pass_git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    # the push URLs come from git's config, which the fingerprint covers (every scope)
+    if (p.get("remote") != m.group(1) or p.get("refs") != refs or not common
+            or os.path.realpath(common) != p.get("repo")
+            or pass_fingerprint(cwd) != p.get("fingerprint")):
+        return None
+    try:
+        os.remove(path)  # once: a pass that cannot be removed lets nothing through
+    except OSError:
+        return None
+    return ("devproc: push approved by the owner's Push click at %s (a one-time pass, now used; leak scan clean)."
+            % p.get("at"))
 
 
 def devproc_dir_up(cwd):
@@ -1863,7 +1943,8 @@ def mandate_write(tool, tin, cwd):
             for seg in segs:
                 if seg in ("(", ")"):
                     continue
-                named = [i for i, t in enumerate(seg) if re.search(r"(?:^|/)(?:UNATTENDED|AUTONOMOUS|PAUSED)[^/\s]*$", t)]
+                named = [i for i, t in enumerate(seg)
+                         if re.search(r"(?:^|/)(?:UNATTENDED|AUTONOMOUS|PAUSED|PUSHPASS)[^/\s]*$", t)]
                 if not named:
                     continue
                 words = [t for t in seg if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t)]
@@ -2066,7 +2147,8 @@ def decide(event):
         return None
 
     deny, ask = [], []
-    for repo, remote, how, pargs in find_pushes(cmd, cwd):
+    pushes = find_pushes(cmd, cwd)
+    for repo, remote, how, pargs in pushes:
         if how == "remote":
             ask.append("push runs on another machine or container: leak scan NOT run")
             continue
@@ -2095,6 +2177,15 @@ def decide(event):
 
     if deny or pdeny:
         return ("deny", "\n".join((["devproc (P8): push blocked.\n" + "\n".join(deny)] if deny else []) + pdeny))
+    # the owner's Push click (item 25): only a plain push (push_pass_allow matches the whole command) whose leak
+    # scan ran clean
+    if len(pushes) == 1 and len(ask) == 1 and ask[0].startswith("leak scan clean"):
+        try:
+            allowed = push_pass_allow(cmd, cwd)
+        except Exception:  # a pass that cannot be read lets nothing through
+            allowed = None
+        if allowed:
+            return ("allow", allowed)
     parts = []
     if ask:
         parts.append("devproc (P17): git push needs the owner's explicit go, every time. "

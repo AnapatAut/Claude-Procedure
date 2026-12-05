@@ -68,14 +68,35 @@ MUTANTS = [
      'argv[0] not in ("status", "pause", "push", "pr", "ship", "on", "off")'),
     ("Mode line not set", '    set_mode_line(root, task, "%s  (set by the owner\'s Mode answer at %s)" % (mode, now()))\n',
      "    pass\n"),
-    ("two Mode answers accepted", "    if len(picked) != 1 or len(given) != 1:", "    if not picked:"),
+    ("two Mode answers accepted", "    elif len(picked) != 1 or len(given) != 1:", "    elif not picked:"),
     ("Recommended mark not stripped", 're.sub(r"\\s*\\(Recommended\\)\\s*$", "", answer.strip())', "answer.strip()"),
-    ("a typed Mode answer said nothing", "    if root is None or not given:", "    if root is None or not picked:"),
+    ("a typed Mode answer said nothing", "    if not given:\n        note = None", "    if not picked:\n        note = None"),
     ("pause takes another task's switch", '        if m is not None and m.get("task") == task:', "        if m is not None:"),
     ("gate lines not written", '            f.write("- %s %s\\n" % (now(), text))', "            pass"),
     ("a write failure lost silently", "        except OSError as e:  # a switch file could not be written",
      "        except ZeroDivisionError as e:  # a switch file could not be written"),
     ("status keeps a stale autonomous switch", '        if a.get("task") == task:', "        if True:"),
+    # item 25 (0.2.17): the Push click pass
+    ("push header not checked", 'if isinstance(q, dict) and q.get("header") == PUSH_HEADER]', "if isinstance(q, dict)]"),
+    ("push label not checked", 're.sub(r"\\s*\\(Recommended\\)\\s*$", "", a.strip()) == PUSH_LABEL]', "a]"),
+    ("push Recommended mark not stripped", 're.sub(r"\\s*\\(Recommended\\)\\s*$", "", a.strip()) == PUSH_LABEL]',
+     "a.strip() == PUSH_LABEL]"),
+    ("two Push questions accepted", "    if len(pushes) != 1 or len(picked) != 1:", "    if not picked:"),
+    ("push sha not checked", '        if git(cwd, "rev-parse", "--verify", "-q", full) != sha:', "        if False:"),
+    ("push ambiguous name accepted", "    return found[0] if len(found) == 1 else None", "    return found[0] if found else None"),
+    ("another Push answer keeps the pass", "        gone = remove(root, PUSHPASS)\n    except OSError as e:",
+     "        gone = False\n    except OSError as e:"),
+    ("push steering settings not checked", '    if found:\n        raise Refused("git settings change',
+     '    if False:\n        raise Refused("git settings change'),
+    ("submodule.recurse not checked", r'|push\.(followtags|recursesubmodules|pushoption)|submodule\.recurse)$"',
+     r'|push\.(followtags|recursesubmodules|pushoption))$"'),
+    ("credentials printed with the push URL", 'r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@", r"\\1", u)', 'r"^$", "", u)'),
+    ("push URL not in the note", 'return ("devproc: push pass recorded for `%s`, which goes to %s. Run',
+     'return ("devproc: push pass recorded for `%s`, which goes to x%.0s. Run'),
+    ("push pass without an open task", "    task = open_task(root)\n    lines = PUSH_LINE", '    task = "t"\n    lines = PUSH_LINE'),
+    ("push to an unknown remote", '    if not urls:\n        raise Refused("there is no remote', '    if False:\n        raise Refused("there is no remote'),
+    ("push gate line not written", '    gate_line(root, task, "push: ', '    (root, task, "push: '),
+    ("push pass never expires", '"expires": int(time.time()) + PASS_SECONDS', '"expires": int(time.time()) + 10 ** 6'),
 ]
 
 
@@ -477,6 +498,104 @@ def cases(script):
         finally:
             os.chmod(dpm, 0o755)
         check("a switch file that cannot be written -> said", rc == 0 and "could not be written" in out, out)
+        # item 25 (0.2.17): the owner's Push click writes a one-time pass for exactly the push its line names
+        def rev(d, ref):
+            return subprocess.run(["git", "rev-parse", ref], cwd=d, capture_output=True, text=True,
+                                  env=ENV).stdout.strip()
+
+        def push_ev(d, line, picked="Push (devproc)", extra=None):
+            q = {"question": "Push now?\n" + line, "header": "Push",
+                 "options": [{"label": "Push (devproc)", "description": "x"}, {"label": "Not yet", "description": "y"}]}
+            qs = [q] + (extra or [])
+            ans = {q["question"]: picked}
+            for e in extra or []:
+                ans[e["question"]] = "Push (devproc)"
+            return json.dumps({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": d,
+                               "tool_input": {"questions": qs}, "tool_response": {"questions": qs, "answers": ans}})
+        br = "item-9-x"
+        d = started(root, "pq1")
+        line = "devproc push: origin %s=%s" % (br, rev(d, br))
+        rc, out = run(script, ["--hook"], d, push_ev(d, line))
+        p = mandate(d, "PUSHPASS")
+        check("push click -> pass for that ref and sha", rc == 0 and p is not None
+              and p.get("refs") == {"refs/heads/" + br: rev(d, br)} and p.get("remote") == "origin"
+              and p.get("task") == "2026-12-04-item-9-x" and "push pass recorded" in out
+              and "git push origin %s" % br in out and "goes to %s.git" % d in out, out)
+        check("push pass: 10 minutes, repo pinned", p is not None and 590 <= p.get("expires", 0) - __import__("time").time() <= 600
+              and p.get("repo") == os.path.realpath(os.path.join(d, ".git")), str(p))
+        check("push click -> gate line", "push: \"Push (devproc)\" for `git push origin %s` to %s.git" % (br, d)
+              in decisions_md(d), decisions_md(d))
+        rc, out = run(script, ["--hook"], d, push_ev(d, line, picked="Not yet"))
+        check("a later Not yet removes the pass, said", rc == 0 and mandate(d, "PUSHPASS") is None
+              and "earlier one was removed" in out, out)
+        d = started(root, "pq2")
+        rc, out = run(script, ["--hook"], d, push_ev(d, line.replace(line[-40:], "0" * 40)))
+        check("a sha that is not the ref's now -> no pass, said", rc == 0 and mandate(d, "PUSHPASS") is None
+              and "is not at" in out, out)
+        d = started(root, "pq3")
+        rc, out = run(script, ["--hook"], d, push_ev(d, "push it"))
+        check("no devproc push line -> no pass, said", rc == 0 and mandate(d, "PUSHPASS") is None
+              and "exactly one line" in out, out)
+        d = started(root, "pq4")
+        line = "devproc push: origin %s=%s" % (br, rev(d, br))
+        rc, out = run(script, ["--hook"], d, push_ev(d, line, picked="Push (devproc) (Recommended)"))
+        check("the label marked (Recommended) counts", rc == 0 and mandate(d, "PUSHPASS") is not None, out)
+        d = started(root, "pq5")
+        line = "devproc push: origin %s=%s" % (br, rev(d, br))
+        rc, out = run(script, ["--hook"], d, push_ev(d, line, picked="yes push"))
+        check("a typed Push answer -> no pass, said", rc == 0 and mandate(d, "PUSHPASS") is None
+              and "so no push pass was recorded" in out, out)
+        d = started(root, "pq6")
+        line = "devproc push: origin %s=%s" % (br, rev(d, br))
+        other = {"question": "And again?\n" + line, "header": "Push", "options": []}
+        rc, out = run(script, ["--hook"], d, push_ev(d, line, extra=[other]))
+        check("two Push questions -> no pass", rc == 0 and mandate(d, "PUSHPASS") is None, out)
+        d = started(root, "pq7", status="closed 2026-12-05T10:00:00+07:00 at abc")
+        line = "devproc push: origin %s=%s" % (br, rev(d, br))
+        rc, out = run(script, ["--hook"], d, push_ev(d, line))
+        check("no open task -> no pass, said", rc == 0 and mandate(d, "PUSHPASS") is None
+              and "not open" in out, out)
+        d = started(root, "pq8")
+        line = "devproc push: nosuch %s=%s" % (br, rev(d, br))
+        rc, out = run(script, ["--hook"], d, push_ev(d, line))
+        check("an unknown remote -> no pass, said", rc == 0 and mandate(d, "PUSHPASS") is None
+              and "no remote nosuch" in out, out)
+        d = started(root, "pq9")
+        sh("git", "tag", br, cwd=d)
+        line = "devproc push: origin %s=%s" % (br, rev(d, "refs/heads/" + br))
+        rc, out = run(script, ["--hook"], d, push_ev(d, line))
+        check("a name that is a branch and a tag -> no pass", rc == 0 and mandate(d, "PUSHPASS") is None
+              and "not exactly one branch or tag" in out, out)
+        d = started(root, "pq10")
+        line = "devproc push: origin %s=%s" % (br, rev(d, br))
+        rc, out = run(script, ["--hook"], d, push_ev(d, line, extra=[]).replace('"header": "Push"', '"header": "Mode"'))
+        check("a Push label under the Mode header -> no pass", mandate(d, "PUSHPASS") is None, out)
+        # review round 1: S2, a refused later click removes the earlier pass; S3, push-steering settings
+        d = started(root, "pq11")
+        line = "devproc push: origin %s=%s" % (br, rev(d, br))
+        run(script, ["--hook"], d, push_ev(d, line))
+        had = mandate(d, "PUSHPASS") is not None
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc push: origin main=" + "0" * 40))
+        check("S2 a refused later Push click removes the earlier pass", had and rc == 0
+              and mandate(d, "PUSHPASS") is None and "is not at" in out, out)
+        for name, key, val in (("pq12", "remote.origin.push", "refs/heads/%s:refs/heads/prod" % br),
+                               ("pq13", "url./elsewhere/.pushInsteadOf", "/"),
+                               ("pq14", "push.followTags", "true"),
+                               ("pq15", "submodule.recurse", "true")):
+            d = started(root, name)
+            sh("git", "config", key, val, cwd=d)
+            line = "devproc push: origin %s=%s" % (br, rev(d, br))
+            rc, out = run(script, ["--hook"], d, push_ev(d, line))
+            check("S3 %s set -> no pass, said" % key, rc == 0 and mandate(d, "PUSHPASS") is None
+                  and "change where or what" in out, out)
+        # review round 3: a URL with credentials is printed without them (note and gate line)
+        d = started(root, "pq16")
+        sh("git", "remote", "set-url", "origin", "https://u1:" + "t0ken" + "@example.invalid/r.git", cwd=d)  # split: the leak scan
+        line = "devproc push: origin %s=%s" % (br, rev(d, br))
+        rc, out = run(script, ["--hook"], d, push_ev(d, line))
+        check("a URL's user:token is not printed", rc == 0 and mandate(d, "PUSHPASS") is not None
+              and "goes to https://example.invalid/r.git" in out and "t0ken" not in out
+              and "t0ken" not in decisions_md(d), out)
     finally:
         shutil.rmtree(root)
     print("unattended-test: %d/%d passed" % (sum(results), len(results)))

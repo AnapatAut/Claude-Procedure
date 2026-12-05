@@ -9,12 +9,23 @@ the task branch and open its PR.
                                              (open the task branch's pull request on origin's recorded repo)
     devproc ship --title T --body-file F [--base B] [--draft] [--dry-run]
                                              (push, then open the pull request: one command, one ask)
-    unattended.py --hook                     (PostToolUse hook on the choice prompt; event on stdin)
+    unattended.py --hook                     (PostToolUse hook on the choice prompt; event on stdin: the Mode
+                                              and Push answers)
 `devproc-unattended` is the old name of the same command (status, push, pr, ship), kept for one release.
 
 Modes are switched only by the owner's answer to a choice prompt whose header is "Mode" (/devproc:start,
 /devproc:mode): "Step-gated (devproc)", "Autonomous (devproc)" or "Unattended (devproc)". This hook reads the
 answer Claude Code recorded, which the agent cannot set. Autonomous needs TASK.md's mandate Range filled in.
+
+The owner's go for a push can be the only ask (item 25): a choice prompt with the header "Push" whose question
+carries the line `devproc push: <remote> <ref>=<sha> ...` (each sha as `git rev-parse <ref>` prints it). When the
+owner picks "Push (devproc)", this hook checks each ref is at its sha now and writes .claude/devproc/PUSHPASS:
+the task, repo, remote, its push URLs, the refs, git's config and hooks fingerprint, 10 minutes. The guard lets
+exactly that plain `git push <remote> <ref> ...` through once, without a second ask, and deletes the pass. Every
+Push answer first removes an earlier pass. No pass is given when one of these git settings is set:
+remote.<r>.push, pushurl, mirror, receivepack; url.*.pushInsteadOf; push.followTags, recurseSubmodules,
+pushOption; submodule.recurse (or git cannot read its settings). The note and the gate line name the push URL
+it resolves to (remote.<r>.url, also after url.*.insteadOf).
 
 In unattended mode the agent runs the whole task without asks, commits included, on the task's one branch.
 The push and the pull request still need the owner's go: `ship` does both, and the guard asks once and says
@@ -39,6 +50,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 
 LABEL = "Unattended (devproc)"
 LABELS = {"Step-gated (devproc)": "step-gated", "Autonomous (devproc)": "autonomous", LABEL: "unattended"}
@@ -46,6 +58,14 @@ HEADER = "Mode"
 MANDATE = os.path.join(".claude", "devproc", "UNATTENDED")
 AUTONOMOUS = os.path.join(".claude", "devproc", "AUTONOMOUS")
 PAUSED = os.path.join(".claude", "devproc", "PAUSED")
+# the Push click (item 25, D-02): one push the owner approved in a choice prompt, let through once by the guard
+PUSH_HEADER = "Push"
+PUSH_LABEL = "Push (devproc)"
+PUSHPASS = os.path.join(".claude", "devproc", "PUSHPASS")
+PASS_SECONDS = 600
+# the one line a Push question carries: devproc push: <remote> <ref>=<sha> [<ref>=<sha> ...]
+PUSH_LINE = re.compile(r"(?m)^[ \t>*`-]*devproc push:[ \t]+([A-Za-z0-9_][A-Za-z0-9._-]*)"
+                       r"((?:[ \t]+[A-Za-z0-9_][A-Za-z0-9._/-]*=[0-9a-f]{40})+)[ \t`]*$")
 MODE_LINE = re.compile(r"(?m)^([ \t]*[-*][ \t]*\**Mode\**[ \t]*:\**[ \t]*)[^\n]*$")
 RANGE_LINE = re.compile(r"(?m)^[ \t]*[-*][ \t]*\**Range\**[ \t]*:\**[ \t]*(\S[^\n]*)?$")
 # branches a mandate never names: default, deploy and release branches (the guard has the same list)
@@ -436,6 +456,99 @@ def pause(root, reason):
                                                          next(k for k, v in LABELS.items() if v == previous)))
 
 
+def full_ref(cwd, name):
+    """refs/heads/<name> or refs/tags/<name> for a ref a push names (or the full name itself); None when it is
+    neither, both, or not a plain name. The guard resolves a push's refs the same way."""
+    if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$", name) or ".." in name or name.endswith((".lock", "/")):
+        return None
+    if name.startswith("refs/"):
+        names = [name] if name.startswith(("refs/heads/", "refs/tags/")) else []
+    else:
+        names = ["refs/heads/" + name, "refs/tags/" + name]
+    found = [n for n in names if git(cwd, "rev-parse", "--verify", "-q", n)]
+    return found[0] if len(found) == 1 else None
+
+
+def push_pass(root, cwd, question):
+    """Record the owner's Push click as a one-time pass for exactly the push the question's line names; returns
+    the note for the agent. Raises Refused."""
+    task = open_task(root)
+    lines = PUSH_LINE.findall(question)
+    if len(lines) != 1:
+        raise Refused("the Push question must carry exactly one line `devproc push: <remote> <ref>=<sha> ...`")
+    remote, rest = lines[0]
+    refs, names = {}, []
+    for item in rest.split():
+        name, sha = item.split("=")
+        full = full_ref(cwd, name)
+        if full is None:
+            raise Refused("%s is not exactly one branch or tag here" % name)
+        if full in refs:
+            raise Refused("%s is named twice" % name)
+        if git(cwd, "rev-parse", "--verify", "-q", full) != sha:
+            raise Refused("%s is not at %s now" % (name, sha[:12]))
+        refs[full] = sha
+        names.append(name)
+    urls = git(cwd, "remote", "get-url", "--push", "--all", remote)
+    if not urls:
+        raise Refused("there is no remote %s here" % remote)
+    # settings that send a push elsewhere or send more than the line names (review round 1, S3): a pass is not
+    # given; the push asks as before
+    steer = (r"^(remote\.%s\.(push|pushurl|mirror|receivepack)|url\..*\.pushinsteadof"
+             r"|push\.(followtags|recursesubmodules|pushoption)|submodule\.recurse)$" % remote.replace(".", r"\."))
+    r = subprocess.run(["git", "-C", cwd, "config", "--name-only", "--get-regexp", steer], capture_output=True,
+                       text=True, timeout=20, env=clean_env())
+    if r.returncode not in (0, 1):  # 1 = no such setting; anything else: git could not tell, so no pass
+        raise Refused("git could not read its settings (exit %d)" % r.returncode)
+    found = r.stdout.split("\n") if r.returncode == 0 else []
+    if found:
+        raise Refused("git settings change where or what this push sends (%s)"
+                      % ", ".join(sorted(set(k for k in found if k))))
+    common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common:
+        raise Refused("this is not a git repository")
+    p = {"task": task, "repo": os.path.realpath(common), "remote": remote, "pushurls": urls.splitlines(),
+         "refs": refs, "fingerprint": fingerprint(cwd), "at": now(), "expires": int(time.time()) + PASS_SECONDS,
+         "question": hashlib.sha256(question.encode()).hexdigest()}
+    path = os.path.join(root, PUSHPASS)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(p, f, indent=2)
+        f.write("\n")
+    os.replace(path + ".tmp", path)
+    cmd = "git push %s %s" % (remote, " ".join(names))
+    # printed without a user:token@ part (review round 3): DECISIONS.md and the note must not carry credentials
+    to = ", ".join(re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@", r"\1", u) for u in urls.splitlines())
+    gate_line(root, task, "push: \"%s\" for `%s` to %s (the owner's Push answer, recorded by the hook; one push, %d "
+              "minutes)" % (PUSH_LABEL, cmd, to, PASS_SECONDS // 60))
+    return ("devproc: push pass recorded for `%s`, which goes to %s. Run exactly that as its own command within %d "
+            "minutes: the guard lets that one push through once, without a second ask (the leak scan still runs). "
+            "Any other push, or a commit made in between, asks as before. Tell the owner where it went."
+            % (cmd, to, PASS_SECONDS // 60))
+
+
+def push_note(root, cwd, pushes):
+    """The note for the Push questions in one choice prompt. Every Push answer first removes a pass the owner gave
+    before (the latest answer is the one that counts); then exactly one "Push (devproc)" pick gets a new pass."""
+    picked = [q for q, a in pushes
+              if isinstance(a, str) and re.sub(r"\s*\(Recommended\)\s*$", "", a.strip()) == PUSH_LABEL]
+    try:
+        gone = remove(root, PUSHPASS)
+    except OSError as e:
+        return ("devproc: the earlier push pass could not be removed (%s): no push pass recorded. Tell the owner."
+                % e)
+    if len(pushes) != 1 or len(picked) != 1:
+        return ("devproc: the Push answer was not \"%s\", so no push pass was recorded%s; a push asks as before."
+                % (PUSH_LABEL, " and the earlier one was removed" if gone else ""))
+    try:
+        return push_pass(root, cwd, picked[0].get("question") or "")
+    except Refused as e:
+        return "devproc: no push pass recorded: %s. A push asks as before." % e
+    except OSError as e:
+        return "devproc: no push pass recorded: a file could not be written (%s). A push asks as before." % e
+    except Exception as e:  # a git timeout or the like: no pass, and the Mode answer is still handled
+        return "devproc: no push pass recorded (%s: %s). A push asks as before." % (type(e).__name__, e)
+
+
 def label_mode(answer):
     """The mode a Mode answer picks: one of LABELS, also with " (Recommended)" after it; else None."""
     if not isinstance(answer, str):
@@ -444,7 +557,8 @@ def label_mode(answer):
 
 
 def hook(raw):
-    """PostToolUse on the choice prompt: switch the mode when the owner picked one of LABELS for a "Mode" question."""
+    """PostToolUse on the choice prompt: switch the mode when the owner picked one of LABELS for a "Mode" question;
+    record a push pass when the owner picked "Push (devproc)" for a "Push" question."""
     try:
         ev = json.loads(raw)
     except ValueError:
@@ -454,12 +568,18 @@ def hook(raw):
     questions = (ev.get("tool_input") or {}).get("questions") or []
     answers = (ev.get("tool_response") or {}).get("answers") or {}
     given = [answers.get(q.get("question")) for q in questions if isinstance(q, dict) and q.get("header") == HEADER]
+    pushes = [(q, answers.get(q.get("question"))) for q in questions
+              if isinstance(q, dict) and q.get("header") == PUSH_HEADER]
+    if not given and not pushes:  # most choice prompts: no git call at all
+        return 0
     picked = [label_mode(a) for a in given if label_mode(a)]
     cwd = ev.get("cwd") or os.getcwd()
     root = devproc_root(cwd)
-    if root is None or not given:
+    if root is None:
         return 0
-    if len(picked) != 1 or len(given) != 1:
+    if not given:
+        note = None
+    elif len(picked) != 1 or len(given) != 1:
         note = ("devproc: the Mode answer was not one of %s, so the mode is unchanged. Ask the Mode question again "
                 "if the owner wants another mode." % ", ".join('"%s"' % k for k in LABELS))
     else:
@@ -470,7 +590,8 @@ def hook(raw):
         except OSError as e:  # a switch file could not be written: say so, the owner's pick is not lost silently
             note = ("devproc: could not switch to %s mode: a file could not be written (%s). Check `devproc status`."
                     % (picked[0], e))
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": note}}))
+    notes = ([note] if note else []) + ([push_note(root, cwd, pushes)] if pushes else [])
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(notes)}}))
     return 0
 
 

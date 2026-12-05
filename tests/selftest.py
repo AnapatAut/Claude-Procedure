@@ -812,6 +812,106 @@ def privacy_cases(tmp, remote, me):
              "publishes to the tracker")):
         cases.append(("hook: modes: " + label, ev, want, must))
 
+    # item 25 (0.2.17): the owner's Push click. The pass is written by the real hook (unattended.py --hook) from a
+    # click event, as in a session; the guard under test must let exactly that one plain push through, once.
+    hook_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugin", "scripts", "unattended.py")
+
+    def rev(d, ref):
+        return subprocess.run(["git", "rev-parse", ref], cwd=d, capture_output=True, text=True, env=ENV).stdout.strip()
+
+    def clicked(refs=("item-9-x",), remote="origin", picked="Push (devproc)", d=None):
+        d = d or mandate_repo(mandate=None)
+        line = "devproc push: %s %s" % (remote, " ".join("%s=%s" % (r, rev(d, r)) for r in refs))
+        q = {"question": "Push the work?\n" + line, "header": "Push",
+             "options": [{"label": "Push (devproc)", "description": "x"}, {"label": "Not yet", "description": "y"}]}
+        ev = {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": d,
+              "tool_input": {"questions": [q]}, "tool_response": {"questions": [q], "answers": {q["question"]: picked}}}
+        r = subprocess.run([sys.executable, "-I", hook_py, "--hook"], input=json.dumps(ev), capture_output=True,
+                           text=True, env=ENV, cwd=d)
+        assert os.path.isfile(os.path.join(d, ".claude", "devproc", "PUSHPASS")), r.stdout + r.stderr
+        return d
+    pdp = lambda d, *p: os.path.join(d, ".claude", "devproc", *p)  # noqa: E731
+    pa = clicked()
+    pf = clicked()
+    pc = clicked()
+    commit(pc, "w2.txt", "more\n", msg="more (item 9)")
+    pu = clicked()
+    sh("git", "remote", "set-url", "--push", "origin", os.path.join(tmp, "elsewhere.git"), cwd=pu)
+    pg = clicked()
+    sh("git", "config", "core.sshCommand", "ssh -v", cwd=pg)
+
+    def edit_pass(d, **kw):
+        with open(pdp(d, "PUSHPASS")) as f:
+            p = json.load(f)
+        p.update(kw)
+        write(pdp(d, "PUSHPASS"), json.dumps(p))
+        return d
+    pe = edit_pass(clicked(), expires=1)
+    pel = edit_pass(clicked(), expires=1)
+    os.chmod(pdp(pel, ""), 0o555)  # the stale burn cannot delete it: the guard's own check must still refuse
+    pt = clicked()
+    pt_other = "2026-12-05-item-10-y"
+    write(pdp(pt, "tasks", pt_other, "TASK.md"), "# Task: t\n- Status: open\n")
+    write(pdp(pt, "CURRENT"), pt_other + "\n")
+    os.chmod(pdp(pt, ""), 0o555)
+    # review round 1, S1: writable folders, so only the task check (not a failed delete) can make these ask
+    ptw = clicked()
+    write(pdp(ptw, "tasks", pt_other, "TASK.md"), "# Task: t\n- Status: open\n")
+    write(pdp(ptw, "CURRENT"), pt_other + "\n")
+    ptc = clicked()
+    write(pdp(ptc, "tasks", "2026-12-04-item-9-x", "TASK.md"),
+          "# Task: t\n- Status: closed 2026-12-05T10:00:00+07:00 at abc\n")
+    pch = clicked()
+    pr_ = mandate_repo(mandate=None)
+    url = subprocess.run(["git", "remote", "get-url", "origin"], cwd=pr_, capture_output=True, text=True,
+                         env=ENV).stdout.strip()
+    sh("git", "remote", "add", "backup", url, cwd=pr_)  # before the click: only the remote name differs
+    clicked(d=pr_)
+    ptag = mandate_repo(mandate=None)
+    sh("git", "tag", "-a", "-m", "t", "v9", cwd=ptag)
+    clicked(refs=("item-9-x", "v9"), d=ptag)
+    pleak = mandate_repo(mandate=None, leak=True)
+    clicked(d=pleak)
+    pscan = clicked()
+    write(pdp(pscan, "config.json"), json.dumps({"commands": {}, "leakPatterns": {"bad": "("}}))
+    plink = clicked()
+    os.rename(pdp(plink, "PUSHPASS"), pdp(plink, "pass.json"))
+    os.symlink("pass.json", pdp(plink, "PUSHPASS"))
+    pamb = clicked()
+    sh("git", "tag", "item-9-x", cwd=pamb)  # a tag with the branch's name after the click: the ref is ambiguous
+    pcopy_src = clicked()  # the same commit, remote and pass in another clone of the same origin
+    pcopy = os.path.join(tmp, "pcopy")
+    sh("git", "clone", "-q", url, pcopy)
+    sh("git", "fetch", "-q", pcopy_src, "item-9-x:item-9-x", cwd=pcopy)
+    sh("git", "switch", "-q", "item-9-x", cwd=pcopy)
+    shutil.copytree(pdp(pcopy_src, ""), pdp(pcopy, ""))
+    for label, ev, want, must in (
+            ("the clicked push: allow", bash("git push origin item-9-x", pa), "allow", "Push click"),
+            ("the same push again asks (one use)", bash("git push origin item-9-x", pa), A, "explicit go"),
+            ("--force with a pass asks", bash("git push --force origin item-9-x", pf), A, "explicit go"),
+            ("the plain push after that still allowed", bash("git push origin item-9-x", pf), "allow", "Push click"),
+            ("a commit after the click asks", bash("git push origin item-9-x", pc), A, "explicit go"),
+            ("push URL changed after the click asks", bash("git push origin item-9-x", pu), A, "explicit go"),
+            ("git config changed after the click asks", bash("git push origin item-9-x", pg), A, "explicit go"),
+            ("an expired pass asks", bash("git push origin item-9-x", pe), A, "explicit go"),
+            ("an expired pass the burn cannot delete asks", bash("git push origin item-9-x", pel), A, "explicit go"),
+            ("another task's pass asks", bash("git push origin item-9-x", pt), A, "explicit go"),
+            ("S1 another task's pass, writable folder, asks", bash("git push origin item-9-x", ptw), A, "explicit go"),
+            ("S1 a closed task's pass, writable folder, asks", bash("git push origin item-9-x", ptc), A, "explicit go"),
+            ("a chained push asks", bash("git push origin item-9-x && echo ok", pch), A, "explicit go"),
+            ("another remote with the same URL asks", bash("git push backup item-9-x", pr_), A, "explicit go"),
+            ("branch and annotated tag clicked: allow", bash("git push origin item-9-x v9", ptag), "allow", "Push click"),
+            ("a leak hit still denies", bash("git push origin item-9-x", pleak), D, "push blocked"),
+            ("leak scan not run: asks", bash("git push origin item-9-x", pscan), A, "could NOT run"),
+            ("a symlinked pass asks", bash("git push origin item-9-x", plink), A, "explicit go"),
+            ("a branch name that is also a tag now asks", bash("git push origin item-9-x", pamb), A, "explicit go"),
+            ("a pass copied into another clone asks", bash("git push origin item-9-x", pcopy), A, "explicit go"),
+            ("Write PUSHPASS: deny", {"hook_event_name": "PreToolUse", "tool_name": "Write", "cwd": pa, "tool_input": {
+                "file_path": pdp(pa, "PUSHPASS"), "content": "{}"}}, D, "only the owner"),
+            ("echo into PUSHPASS: deny", bash("echo '{}' > .claude/devproc/PUSHPASS", pa), D, "only the owner"),
+            ("cat PUSHPASS passes", bash("cat .claude/devproc/PUSHPASS", pa), N, None)):
+        cases.append(("hook: push click: " + label, ev, want, must))
+
     # origin moved or given a second push URL after switch-on, a copied .claude in another repo
     moved = mandate_repo()
     sh("git", "remote", "set-url", "origin", os.path.join(tmp, "elsewhere.git"), cwd=moved)

@@ -24,6 +24,7 @@
    - The hook runs a leak scan on the commits that are not yet on the target remote.
    - If the scan finds a secret, the push is blocked, and the message names the file, line and pattern (never the secret itself).
    - If the scan is clean, Claude Code asks you to confirm the push.
+   - Since 0.2.17 your go can be the only ask: Claude asks it as a choice prompt with the header `Push` and the line `devproc push: <remote> <branch>=<commit>`. When you pick "Push (devproc)", that one plain push runs without a second prompt (still after a clean leak scan). Your own `ask` rule on `git push`, if you have one, still prompts.
 8. `/devproc:close`
    - Drafts the tracker comment, with every number taken from a command.
    - It is posted only on your go. Done is never set by Claude.
@@ -82,6 +83,7 @@ It runs before every Bash command, every MCP tool call and every Write, Edit, Mu
 |---|---|
 | a local push: `git push`, `git -C x push`, `/usr/bin/git push`, `env X=1 git push`, `cd x && git push`, `(cd x; git push)`, `bash -c 'git push'`, `$(git push)`, `` `git push` ``, `eval git push`, alias `git p` = push | **ask**, after a leak scan of the commits not yet on the target remote (the reason says what was scanned) |
 | any local push above, when those commits contain a secret pattern (also in a merge commit) | **deny** |
+| exactly `git push <remote> <ref> ...` (no options, nothing else in the command) after the owner picked "Push (devproc)" for a `Push` question naming that remote, those refs and their current shas (`.claude/devproc/PUSHPASS`, 10 minutes, the same repo and git config and hooks), leak scan clean (since 0.2.17) | **allow**, once: the pass is deleted first; a second push, `-u`, `--force`, a commit made after the click, or a changed config **asks** as above. Every `Push` answer first removes an earlier pass; no pass when one of these settings is set: `remote.<r>.push`, `pushurl`, `mirror`, `receivepack`, `url.*.pushInsteadOf`, `push.followTags`, `recurseSubmodules`, `pushOption`, `submodule.recurse`; the hook's note names the resolved push URL |
 | `ssh box 'git push'`, `GIT_DIR=… git push`, `git --git-dir=… push`, quoted text such as a commit message mentioning git push | **ask**, and the reason says the leak scan was NOT run |
 | `git commit` (`-m`, `-F file`, `-F -` with a here-document or here-string, `-m "$(cat <<EOF …)"`, `--trailer`, `--author`, `GIT_AUTHOR_EMAIL=`, `-c user.email=`, `-a`, an alias), `git tag` (`-m`, `-F`, its name, the tagger of an annotated tag), `git merge -m`, `git notes add` whose text, staged lines, file names or identity hit a leak or privacy check | **deny** |
 | the same with text the hook cannot read: `echo … \| git commit -F -` (or `-F /dev/stdin`), a missing `-F` file, a folder that is not a repo | **ask**, and the reason says the scan was NOT run |
@@ -93,7 +95,7 @@ It runs before every Bash command, every MCP tool call and every Write, Edit, Mu
 | unattended mode (a valid mandate): `devproc ship --title T --body-file F` (or the old name `devproc-unattended`) with a clean leak scan and clean text, typed alone (also `push` and `pr` alone) | **ask** once, naming the branch, origin's recorded URL and repo and the PR title (`--dry-run`: no effect) |
 | unattended mode: `git commit` when the task's latest verify run (its `checks.tsv` written last) is missing, has a non-zero check or none at 0, or has no `tree.txt`; when the files changed since that `tree.txt`; when a file is untracked or unstaged (unstaged allowed with `-a`) or flagged assume-unchanged or skip-worktree; a commit of some paths or hunks only (paths, `-o`, `-i`, `--pathspec-from-file`, `-p`, `--interactive`, or git's short form of one, such as `--patc`); `git merge` (not `--abort`) and `git commit-tree` | **deny** |
 | unattended mode: a raw `git push` or `gh pr create`, `devproc push`, `pr` or `ship` with a prefix, path or other command, `gh pr merge` | **ask**, as without the mandate |
-| writing, moving or removing `.claude/devproc/UNATTENDED`, `AUTONOMOUS` or `PAUSED` (Bash, Write, Edit, `git stash`/`add -f` of it), or running `devproc` (or `devproc-unattended`) with anything but `status`, `pause`, `push`, `pr` or `ship`, or the mode hook (also through `bash <path>`, a pipe into a shell, or a here-document a shell reads; `push`, `pr` and `ship` go to the rows above) | **deny** |
+| writing, moving or removing `.claude/devproc/UNATTENDED`, `AUTONOMOUS`, `PAUSED` or `PUSHPASS` (Bash, Write, Edit, `git stash`/`add -f` of it), or running `devproc` (or `devproc-unattended`) with anything but `status`, `pause`, `push`, `pr` or `ship`, or the mode hook (also through `bash <path>`, a pipe into a shell, or a here-document a shell reads; `push`, `pr` and `ship` go to the rows above) | **deny** |
 | `git status`, `git log --grep push`, `grep push`, `psql -c 'select 1'`, `psql -c "select replace(…)"`, `redis-cli get k`, everything else | no effect |
 
 Built-in leak patterns:

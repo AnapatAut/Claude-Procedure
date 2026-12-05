@@ -86,7 +86,7 @@ GitHub Issues:
 
 Direct push to the default branch stays the default flow: devproc gates and scans it fully. A pull request can still be useful as a review record, for example to read a branch from another machine on GitHub before it lands. Use this flow:
 
-1. Push the branch on the owner's go: `git push -u origin <branch>`. The guard asks and scans the commits not yet on the remote.
+1. Push the branch on the owner's go: `git push -u origin <branch>`. The guard asks and scans the commits not yet on the remote. To make the owner's go the only ask, ask it as a `Push` choice prompt (since 0.2.17) and push plainly, `git push origin <branch>` (`-u` asks).
 2. Open the PR with `gh pr create --head <branch> --title "<subject> (item N)" --body-file <file>`, on a proceed gate. Check the body first with `guard.py --scan-text <file>`. The guard asks; it refuses `gh pr create` without `--head`, because gh would then push the branch itself.
 3. Merge locally, never on GitHub: `git switch main && git merge --ff-only <branch>` (or `--no-ff`), then the gated `git push`. Everything that reaches the default branch is then scanned locally, the SHAs in item notes stay valid, and structure and behaviour commits stay apart. GitHub documents that it marks the PR merged when its commits reach the base branch.
 4. Delete the branch on a go: `git branch -d <branch>`, `git push origin --delete <branch>`.
@@ -116,7 +116,9 @@ Direct push to the default branch stays the default flow: devproc gates and scan
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-05, version 0.2.16)
+## Test evidence (2026-12-05, version 0.2.17)
+
+0.2.17: the owner's click on "Push (devproc)" in a `Push` choice prompt is the only ask for that one plain push (the guard answers allow once, after a clean leak scan; an owner `ask` rule still prompts). No pass when settings that change where or what a push sends are set; the hook names the resolved push URL. Guard self-test 494/494 and 232/232 planted defects caught; unattended test 82/82 and 61/61 planted defects caught; three independent review rounds (round 1's blocker and three should-fixes and round 2's two should-fixes fixed; round 3 had notes only); a live run in a real session (click, push with no prompt, second push asks, owner ask rule still asks). Over the owner's projects, 239 of 334 shell prompts had been `git push`.
 
 0.2.16: the owner sets the mode at any time with `/devproc:mode`; the command is now `devproc` (`status`, `pause`, `ship`, `push`, `pr`; `on` and `off` removed); the agent may switch down with `devproc pause` and then asks the Mode question once; `install.sh --status` and a SessionStart note warn about any PermissionRequest hook. Fewer permission prompts (item 25) were tried and left out after two review rounds. On 0.2.16: guard self-test 471/471, guard mutants 219/219, unattended test 63/63 (46/46 planted defects), the serial `tests/installer-e2e.sh` 0 failures, the kill sweep 0 failures. Details in DESIGN.md section 6.
 
