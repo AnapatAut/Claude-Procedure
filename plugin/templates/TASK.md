@@ -2,7 +2,7 @@
 
 - Created: {{DATE}}
 - Profile: {{PROFILE}}  (Light, Standard or Heavy; move up when a "scale up" sign appears, never down)
-- Mode: step-gated  (autonomous only with the mandate below filled in; unattended only when the owner switched it on)
+- Mode: step-gated  (step-gated asks every step; autonomous skips the gates its mandate covers, with the mandate below filled in; unattended only when the owner switched it on)
 - Ticket: {{TICKET}}
 - Status: open  (open; parked YYYY-MM-DD: reason; closed YYYY-MM-DDTHH:MM:SS+HH:MM at SHA)
 
@@ -22,6 +22,6 @@ Each `TEMP-REMOVE` marker: file, reason, removed in which step. Empty before clo
 ## Mandate (autonomous and unattended runs only)
 - Range:
 - Retry budget: 2 fix attempts per red check
-- Commits need a word: yes (unattended: no)
-- Push or merge on GitHub: never without a go (unattended too: `devproc-unattended push` and `devproc-unattended pr` ask once each; never a merge)
+- Commits need a word: yes (unattended: no, after a clean verify)
+- Push or merge on GitHub: never without a go (unattended: `devproc-unattended ship` asks once for push + pull request; never a merge)
 - Extra stops:

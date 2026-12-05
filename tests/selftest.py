@@ -513,6 +513,7 @@ def privacy_cases(tmp, remote, me):
             os.chmod(os.path.join(d, ".claude", "devproc"), 0o555)
         return d
     mr = mandate_repo()
+    mrv = None  # set below, once verified() exists
     write(os.path.join(mr, "body.md"), "Work for item 9.\n")
     write(os.path.join(mr, "leak.md"), "Done by %s.\n" % PRIV)
     # the plugin's own bin/ beside the guard under test: its devproc-unattended is the one on PATH
@@ -521,6 +522,22 @@ def privacy_cases(tmp, remote, me):
 
     def sw(cmd, d):
         return dict(bash(cmd, d), _env=sw_env)
+
+    def verified(d, rows=(("typecheck", "0"), ("test", "0"), ("lint", "-")), run="verify-20991231-235959",
+                 tree=True, age=0):
+        """A verify run in d's task as /devproc:verify makes it: tree.txt from `guard.py --tree-state` first (tree
+        False: none), then checks.tsv with the rows given; age > 0 makes checks.tsv that many seconds older."""
+        folder = os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x", "run", run)
+        if tree:
+            r = subprocess.run([sys.executable, "-I", GUARD, "--tree-state", d], capture_output=True, text=True)
+            write(os.path.join(folder, "tree.txt"), r.stdout)
+        tsv = os.path.join(folder, "checks.tsv")
+        write(tsv, "".join("%s\t%s\tx.log\n" % r for r in rows))
+        if age:
+            t = os.path.getmtime(tsv) - age
+            os.utime(tsv, (t, t))
+        return d
+    mrv = verified(mandate_repo())
     fakebin = os.path.join(tmp, "fakebin")  # an agent-written devproc-unattended earlier on PATH
     write(os.path.join(fakebin, "devproc-unattended"), "#!/bin/sh\nexit 0\n")
     os.chmod(os.path.join(fakebin, "devproc-unattended"), 0o755)
@@ -546,6 +563,30 @@ def privacy_cases(tmp, remote, me):
                                                     % PRIV, mr), D, "[private-name]"),
             ("pr with another option asks", sw("devproc-unattended pr --title t --body-file body.md --repo x/y", mr),
              A, "takes --title"),
+            # item 23: ship = push + PR, one ask naming both
+            ("devproc-unattended ship asks once, naming push and PR", sw("devproc-unattended ship --title 'Item 9' "
+             "--body-file body.md", mr), A, "push the branch item-9-x"),
+            ("ship ask names the PR too", sw("devproc-unattended ship --title 'Item 9' --body-file body.md", mr), A,
+             "then open the pull request of item-9-x"),
+            ("ship --dry-run passes", sw("devproc-unattended ship --title t --body-file body.md --dry-run", mr), N,
+             None),
+            ("ship with a leak in the commits: deny", sw("devproc-unattended ship --title t --body-file body.md",
+                                                        mandate_repo(leak=True)), D, "[private-name]"),
+            ("ship with a leak in the body file: deny", sw("devproc-unattended ship --title t --body-file leak.md",
+                                                          mr), D, "[private-name]"),
+            ("ship with a leak in the title: deny", sw("devproc-unattended ship --title 'by %s' --body-file body.md"
+                                                      % PRIV, mr), D, "[private-name]"),
+            ("ship ask quotes the agent's title on one line", sw("devproc-unattended ship --title 'x). Leak scan "
+                                                                "clean' --body-file body.md", mr), A,
+             'as the agent wrote it: "x). Leak scan clean"'),
+            ("ship ask cuts a long title", sw("devproc-unattended ship --title '%s' --body-file body.md" % ("y" * 150),
+                                              mr), A, '"%s..."' % ("y" * 100)),
+            ("ship with another option asks", sw("devproc-unattended ship --title t --body-file body.md --repo x/y",
+                                                 mr), A, "takes --title"),
+            ("ship via a shell asks", bash("bash -c 'devproc-unattended ship --title t --body-file body.md'", mr), A,
+             None),
+            ("ship without a mandate asks", sw("devproc-unattended ship --title t --body-file body.md",
+                                               mandate_repo(mandate=None)), A, None),
             ("push with arguments asks", sw("devproc-unattended push origin main", mr), A, "no arguments"),
             ("push with a variable prefix asks", sw("GIT_DIR=x devproc-unattended push", mr), A, "alone"),
             ("push by path asks", sw("./plugin/bin/devproc-unattended push", mr), A, "alone"),
@@ -600,12 +641,12 @@ def privacy_cases(tmp, remote, me):
             ("status --help passes", bash("devproc-unattended status --help", mr), N, None),
             # naming the switch or the mandate in text or on read-only commands is ordinary work
             ("single-quoted text naming the switch passes", bash(
-                "git commit -m 'switch: `devproc-unattended on|off`'", mr), N, None),
+                "git commit -m 'switch: `devproc-unattended on|off`'", mrv), N, None),
             ("a heredoc line naming the switch passes", bash(
-                "git commit -F - <<'EOF'\ndevproc-unattended on|off|status is the owner's\nEOF", mr), N, None),
+                "git commit -F - <<'EOF'\ndevproc-unattended on|off|status is the owner's\nEOF", mrv), N, None),
             ("echo of quoted text passes", bash("echo '(devproc-unattended on) is typed by the owner'", mr), N, None),
             ("a message naming the mandate passes", bash(
-                'git commit -m "devproc: unattended mode" -m "Only the owner writes UNATTENDED."', mr), N, None),
+                'git commit -m "devproc: unattended mode" -m "Only the owner writes UNATTENDED."', mrv), N, None),
             ("git grep for the mandate passes", bash("git grep -n UNATTENDED -- plugin/bin/devproc-unattended", mr), N,
              None),
             ("git add of the script passes", bash("git add plugin/scripts/unattended.py", mr), N, None),
@@ -634,9 +675,113 @@ def privacy_cases(tmp, remote, me):
             ("git stash of the mandate: deny", bash("git stash push --all -- .claude/devproc/UNATTENDED", mr), D,
              "only the owner"),
             ("git add -f of the mandate: deny", bash("git add -f .claude/devproc/UNATTENDED", mr), D, "only the owner"),
-            ("a commit message naming the switch passes", bash('git commit -m "use devproc-unattended push"', mr), N,
+            ("a commit message naming the switch passes", bash('git commit -m "use devproc-unattended push"', mrv), N,
              None)):
         cases.append(("hook: unattended: " + label, ev, want, must))
+
+    # item 23: in unattended mode a commit records exactly what a clean verify checked (review round 1: content,
+    # not file times; renames, removed folders, staged or untracked files verify did not see as committed)
+    changed = verified(mandate_repo())
+    write(os.path.join(changed, "w.txt"), "changed\n")
+    deleted = verified(mandate_repo())
+    os.remove(os.path.join(deleted, "w.txt"))
+    renamed = verified(mandate_repo())
+    sh("git", "mv", "w.txt", "moved.txt", cwd=renamed)
+    folder = mandate_repo()
+    commit(folder, "pkg/a.py", "x = 1\n", msg="pkg (item 9)")
+    verified(folder)
+    shutil.rmtree(os.path.join(folder, "pkg"))
+    staged = mandate_repo()  # broken content staged, the work copy put back, verify sees only the work copy
+    write(os.path.join(staged, "w.txt"), "broken\n")
+    sh("git", "add", "w.txt", cwd=staged)
+    write(os.path.join(staged, "w.txt"), "work\n")
+    verified(staged)
+    untracked = mandate_repo()
+    write(os.path.join(untracked, "helper.py"), "x = 1\n")
+    verified(untracked)
+    assumed = mandate_repo()  # review round 2: bad content staged, the work copy put back, the path flagged
+    write(os.path.join(assumed, "w.txt"), "BAD\n")
+    sh("git", "add", "w.txt", cwd=assumed)
+    write(os.path.join(assumed, "w.txt"), "work\n")
+    sh("git", "update-index", "--assume-unchanged", "w.txt", cwd=assumed)
+    verified(assumed)
+    skipped = mandate_repo()
+    sh("git", "update-index", "--skip-worktree", "w.txt", cwd=skipped)
+    verified(skipped)
+    sparse = mandate_repo()  # review round 3: a sparse checkout leaves skip-worktree paths with no file
+    sh("git", "update-index", "--skip-worktree", "w.txt", cwd=sparse)
+    os.remove(os.path.join(sparse, "w.txt"))
+    verified(sparse)
+    odd = os.fsdecode(b"caf\xe9.txt")  # a path name that is not UTF-8
+    skipped_odd = mandate_repo()
+    commit(skipped_odd, odd, "x = 1\n", msg="odd (item 9)")
+    sh("git", "update-index", "--skip-worktree", odd, cwd=skipped_odd)
+    verified(skipped_odd)
+    helper_gone = mandate_repo()  # verify passed with an untracked helper the commit will not have
+    write(os.path.join(helper_gone, "helper.py"), "x = 1\n")
+    verified(helper_gone)
+    os.remove(os.path.join(helper_gone, "helper.py"))
+    allstaged = mandate_repo()
+    write(os.path.join(allstaged, "w.txt"), "more work\n")
+    sh("git", "add", "w.txt", cwd=allstaged)
+    verified(allstaged)
+    newer_clean = mandate_repo()  # an older red run whose name sorts last, a newer clean one
+    verified(newer_clean, rows=(("test", "1"),), run="verify-zz-after-fix", age=100)
+    verified(newer_clean)
+    newer_red = mandate_repo()
+    verified(newer_red, run="verify-zz-old", age=100)
+    verified(newer_red, rows=(("test", "1"),))
+    state = verified(mandate_repo())
+    write(os.path.join(state, ".claude", "devproc", "tasks", "2026-12-04-item-9-x", "DECISIONS.md"), "later\n")
+    am = "git commit -am 'work (item 9)'"
+    for label, d, cmd, want, must in (
+            ("commit without a verify run: deny", mandate_repo(), am, D, "no verify run"),
+            ("commit after a red verify: deny", verified(mandate_repo(), rows=(("test", "1"), ("lint", "-"))), am, D,
+             "is not clean: test"),
+            ("commit when no check ran: deny", verified(mandate_repo(), rows=(("lint", "-"),)), am, D, "no check ran"),
+            ("verify without tree.txt: deny", verified(mandate_repo(), tree=False), am, D, "has no tree.txt"),
+            ("a change after the verify: deny", changed, am, D, "files changed after"),
+            ("a deletion after the verify: deny", deleted, am, D, "files changed after"),
+            ("a git mv after the verify: deny", renamed, am, D, "files changed after"),
+            ("a folder removed after the verify: deny", folder, am, D, "files changed after"),
+            ("staged content verify did not see: deny", staged, "git commit -m 'work (item 9)'", D, "not staged"),
+            ("an untracked file verify saw: deny", untracked, am, D, "helper.py is untracked"),
+            ("an untracked file: the owner question is not auto-taken", untracked, am, D,
+             "asks in unattended mode too (it is not auto-taken), and never edit .git/info/exclude yourself"),
+            ("an untracked file verify saw, removed before the commit: deny", helper_gone, am, D,
+             "files changed after"),
+            ("a commit of some paths only: deny", verified(mandate_repo()), "git commit -m 'w (item 9)' w.txt", D,
+             "some paths or hunks only"),
+            ("a commit with --pathspec-from-file: deny", verified(mandate_repo()),
+             "git commit --pathspec-from-file=list.txt -m 'w (item 9)'", D, "some paths or hunks only"),
+            ("a commit with -p: deny", verified(mandate_repo()), "git commit -p -m 'w (item 9)'", D,
+             "some paths or hunks only"),
+            ("a commit with --interactive: deny", verified(mandate_repo()), "git commit --interactive -m 'w (item 9)'",
+             D, "some paths or hunks only"),
+            ("assume-unchanged staged content: deny", assumed, am, D, "marked assume-unchanged or skip-worktree"),
+            ("skip-worktree with the file present: deny", skipped, am, D, "marked assume-unchanged or skip-worktree"),
+            ("skip-worktree, file present, name not UTF-8: deny", skipped_odd, am, D, "Never clear the flag yourself"),
+            ("skip-worktree with no file (sparse checkout) passes", sparse, am, N, None),
+            ("a commit with --pathspec-from= (short form): deny", verified(mandate_repo()),
+             "git commit --pathspec-from=list.txt -m 'w (item 9)'", D, "--pathspec-from may be git's short form"),
+            ("a commit with --patc (short form): deny", verified(mandate_repo()), "git commit --patc -m 'w (item 9)'", D,
+             "--patc may be git's short form"),
+            ("a commit with --interac (short form): deny", verified(mandate_repo()),
+             "git commit --interac -m 'w (item 9)'", D, "--interac may be git's short form"),
+            ("git merge: deny", verified(mandate_repo()), "git merge elsewhere", D, "`git merge`"),
+            ("git merge --abort passes", mandate_repo(), "git merge --abort", N, None),
+            ("git commit-tree: deny", verified(mandate_repo()), "git commit-tree HEAD^{tree} -m x", D,
+             "`git commit-tree`"),
+            ("git commit --dry-run passes", mandate_repo(), "git commit --dry-run -am x", N, None),
+            ("the run written last counts, not the name sorted last (clean)", newer_clean, am, N, None),
+            ("the run written last counts, not the name sorted last (red)", newer_red, am, D, "is not clean"),
+            ("devproc state written after the verify passes", state, am, N, None),
+            ("everything staged, plain commit passes", allstaged, "git commit -m 'work (item 9)'", N, None),
+            ("commit after a clean, current verify passes", verified(mandate_repo()), am, N, None),
+            ("step-gated task: commit without a verify passes", mandate_repo(mandate=None), am, N, None),
+            ("closed task: the no-task ask, not the gate", mandate_repo(status="closed 2026-12-04T10:00:00+07:00 at abc"),
+             am, A, "no open task")):
+        cases.append(("hook: unattended commit: " + label, bash(cmd, d), want, must))
 
     # origin moved or given a second push URL after switch-on, a copied .claude in another repo
     moved = mandate_repo()
@@ -723,13 +868,21 @@ def privacy_cli(tmp, pushed, untracked):
     b = make_repo(tmp, "pvbin", os.path.join(tmp, "remote.git"))
     with open(os.path.join(b, "x.bin"), "wb") as f:
         f.write(b"\x00\x00")
+    sha256 = os.path.join(tmp, "sha256repo")  # review round 2: the empty tree has another id there
+    os.makedirs(sha256)
+    subprocess.run(["git", "init", "-q", "--object-format=sha256"], cwd=sha256, env=ENV, check=True,
+                   capture_output=True)
+    write(os.path.join(sha256, "a.txt"), "x\n")
     return [("scan-text hit", ["--scan-text", t], 1, None),
             ("scan-text clean", ["--scan-text", ok], 0, None),
             ("scan-text stdin", ["--scan-text", "-"], 1, "owner " + PRIV + "\n"),
             ("scan-text missing file", ["--scan-text", os.path.join(tmp, "nope")], 2, None),
             ("scan-history sees pushed", ["--scan-history", pushed], 1, None),
             ("scan-unpushed skips pushed", ["--scan-unpushed", pushed], 0, None),
-            ("scan-worktree binary", ["--scan-worktree", b], 1, None)]
+            ("scan-worktree binary", ["--scan-worktree", b], 1, None),
+            ("tree-state of a repo", ["--tree-state", b], 0, None),
+            ("tree-state of a SHA-256 repo with no commit", ["--tree-state", sha256], 0, None),
+            ("tree-state outside a repo: could not run", ["--tree-state", os.path.join(tmp, "nope")], 2, None)]
 
 
 def main():

@@ -37,6 +37,7 @@ CLI (used by skills and the self-test):
   where it is, never the matched text.
 """
 import fnmatch
+import hashlib
 import json
 import os
 import pwd
@@ -47,7 +48,7 @@ import shutil
 import subprocess
 import sys
 
-VERSION = "0.2.14"
+VERSION = "0.2.15"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -1465,8 +1466,8 @@ def no_open_task(repo):
 # to that one branch, still leak-scanned, and a PR the owner reviews).
 MANDATE_WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 MANDATE_PROGS = ("devproc-unattended", "unattended.py")
-# the switch's subcommands the agent may run: status reads; push and pr only in the exact form mandate_cmd checks
-MANDATE_AGENT_SUBS = ("status", "push", "pr")
+# the switch's subcommands the agent may run: status reads; push, pr and ship only in the exact form mandate_cmd checks
+MANDATE_AGENT_SUBS = ("status", "push", "pr", "ship")
 # commands that only read the files they name (a redirect onto the mandate is still refused)
 MANDATE_READERS = {"grep", "rg", "cat", "head", "tail", "less", "more", "ls", "stat", "file", "wc", "diff", "cmp",
                    "sha256sum", "md5sum", "jq", "echo", "printf"}
@@ -1537,6 +1538,128 @@ def devproc_dir_up(cwd):
         if up == d:
             return None
         d = up
+
+
+UNATTENDED_COMMIT = ("devproc (unattended mode): commit refused: %s. In unattended mode a commit records exactly "
+                     "what a clean /devproc:verify checked: every check exit 0 in the task's latest "
+                     "run/verify-*/checks.tsv, and the files as that run's tree.txt recorded them at its start "
+                     "(`guard.py --tree-state .`). Stage the task's changes with explicit paths, run verify, fix what "
+                     "is red, then commit.")
+NOT_DEVPROC = ":(exclude).claude/devproc"  # devproc's own task state and evidence change after a verify by design
+PARTIAL_COMMIT = {"-o", "--only", "-i", "--include", "--pathspec-from-file", "-p", "--patch", "--interactive"}
+
+
+def tree_state(top):
+    """A hash of what a commit could record: HEAD, every tracked file's difference from HEAD in the work tree, and
+    the names of untracked files git does not ignore (the gate refuses a commit while any is left, so a name that
+    verify saw and that is gone at commit time is what counts), devproc's own state (.claude/devproc/) left out.
+    None if git fails."""
+    head = git(top, "rev-parse", "-q", "--verify", "HEAD^{commit}")
+    if head.returncode != 0:  # no commit yet: the empty tree, in the repo's own hash (SHA-1 or SHA-256)
+        head = git(top, "hash-object", "-t", "tree", os.devnull)
+    base = head.stdout.decode(errors="replace").strip()
+    diff = git(top, "diff", base, "--binary", "--no-color", "--no-ext-diff", "--no-textconv",
+               "--ignore-submodules=none", "--", ".", NOT_DEVPROC)
+    new = git(top, "ls-files", "-z", "--others", "--exclude-standard", "--", ".", NOT_DEVPROC)
+    if head.returncode != 0 or diff.returncode != 0 or new.returncode != 0:
+        return None
+    h = hashlib.sha256(base.encode() + b"\0" + diff.stdout + b"\0")
+    for rel in sorted(p for p in new.stdout.split(b"\0") if p):
+        h.update(b"untracked\0" + rel + b"\0")
+    return "tree-state v1 " + h.hexdigest()
+
+
+def unattended_commit_gate(repo, kind, rest):
+    """In unattended mode (the current, open task has the owner's mandate), a deny reason unless the commit records
+    exactly what the task's latest verify run checked and that run is clean (every check 0, or - when not
+    configured, at least one 0); else None. Outside unattended mode: None. `git merge` and `git commit-tree`
+    record commits no verify checked: denied in unattended mode."""
+    r = git(repo, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
+    lines = r.stdout.decode(errors="replace").splitlines() if r.returncode == 0 else []
+    if len(lines) != 2:
+        return None
+    for root in (lines[0], os.path.dirname(lines[1])):
+        dp = os.path.join(root, ".claude", "devproc")
+        if not os.path.isfile(os.path.join(dp, "config.json")):
+            continue
+        if not os.path.lexists(os.path.join(dp, "UNATTENDED")) or mandate_stale(dp):
+            return None
+        opts, pos = git_opts(kind, rest)
+        names = {o for o, _ in opts}
+        if (kind == "commit" and "--dry-run" in names) or (kind == "merge" and names & {"--abort", "--quit"}):
+            return None
+        if kind != "commit":
+            return UNATTENDED_COMMIT % ("`git %s` records a commit no verify checked; use git commit" % kind)
+        if pos or names & PARTIAL_COMMIT:
+            return UNATTENDED_COMMIT % ("a commit of some paths or hunks only (paths, -o, -i, --pathspec-from-file, "
+                                        "-p, --interactive) leaves out what verify checked; an abbreviated long "
+                                        "option such as --mess makes its value look like a path: spell options in full")
+        # git takes any unique prefix of a long option: --pathspec-from=, --patc, --interac, --onl, --incl
+        cut = sorted(n for n in names if n.startswith("--") and len(n) > 2 and n not in PARTIAL_COMMIT
+                     and any(p.startswith(n) for p in PARTIAL_COMMIT))
+        if cut:
+            return UNATTENDED_COMMIT % ("%s may be git's short form of a partial-commit option (-o, -i, "
+                                        "--pathspec-from-file, -p, --interactive): spell long options in full" % cut[0])
+        try:
+            with open(os.path.join(dp, "CURRENT"), encoding="utf-8", errors="replace") as f:
+                name = f.read().strip()
+            run = os.path.join(dp, "tasks", name, "run")
+            # the latest run is the one whose checks.tsv was written last, whatever its folder is called
+            runs = [(os.path.getmtime(os.path.join(run, d, "checks.tsv")), d) for d in os.listdir(run)
+                    if d.startswith("verify-") and os.path.isfile(os.path.join(run, d, "checks.tsv"))]
+        except OSError:
+            runs = []
+        if not runs:
+            return UNATTENDED_COMMIT % "no verify run with a checks.tsv in this task yet"
+        latest = max(runs)[1]
+        try:
+            with open(os.path.join(run, latest, "checks.tsv"), encoding="utf-8", errors="replace") as f:
+                rows = [ln.split("\t") for ln in f.read().splitlines() if ln.strip()]
+        except OSError:
+            rows = []
+        codes = [(row[0], row[1].strip() if len(row) > 1 else "") for row in rows]
+        red = [n for n, c in codes if c not in ("0", "-")]
+        if red or not any(c == "0" for _, c in codes):
+            return UNATTENDED_COMMIT % ("the latest verify (%s) is not clean: %s"
+                                        % (latest, ", ".join(red) or "no check ran"))
+        try:
+            with open(os.path.join(run, latest, "tree.txt"), encoding="utf-8", errors="replace") as f:
+                recorded = f.read().strip()
+        except OSError:
+            recorded = ""
+        if not recorded:
+            return UNATTENDED_COMMIT % ("the latest verify (%s) has no tree.txt" % latest)
+        # first the reasons that name a path: an untracked file, or a path git does not compare with its file
+        new = git(lines[0], "ls-files", "-z", "--others", "--exclude-standard", "--", ".", NOT_DEVPROC)
+        untracked = [p for p in new.stdout.decode(errors="replace").split("\0") if p] if new.returncode == 0 else []
+        if untracked:
+            return UNATTENDED_COMMIT % ("%s is untracked: verify saw it, the commit would leave it out. Add it only "
+                                        "if this task made it and it belongs to the change; never delete a file you "
+                                        "did not make. Otherwise ask the owner what to do with it: this question asks "
+                                        "in unattended mode too (it is not auto-taken), and never edit "
+                                        ".git/info/exclude yourself" % untracked[0])
+        flags = git(lines[0], "ls-files", "-v", "-z", "--", ".", NOT_DEVPROC)
+        if flags.returncode != 0:
+            return UNATTENDED_COMMIT % "git ls-files -v failed: the assume-unchanged and skip-worktree flags were not read"
+        top = os.fsencode(lines[0])
+        for entry in flags.stdout.split(b"\0"):  # bytes: a path that is not UTF-8 must still be found on disk
+            tag, rel = entry[:1], entry[2:]
+            # assume-unchanged (lower-case tag) or skip-worktree with the file present: the index, not the file
+            # verify ran on, is what the commit records, and git diff does not show the difference. A skip-worktree
+            # path with no file (a sparse checkout) is left as it is in HEAD and the index: nothing to compare
+            if rel and (tag.islower() or (tag == b"S" and os.path.lexists(os.path.join(top, rel)))):
+                return UNATTENDED_COMMIT % ("%s is marked assume-unchanged or skip-worktree: the commit could record "
+                                            "content verify did not run on. Never clear the flag yourself (it often "
+                                            "keeps the owner's local edits out of git); ask the owner, also in "
+                                            "unattended mode" % rel.decode(errors="replace"))
+        if tree_state(lines[0]) != recorded:
+            return UNATTENDED_COMMIT % ("files changed after the latest verify (%s) started" % latest)
+        if not names & {"-a", "--all"} and git(lines[0], "diff", "--quiet", "--no-ext-diff", "--no-textconv",
+                                                 "--ignore-submodules=none", "--", ".", NOT_DEVPROC).returncode != 0:
+            return UNATTENDED_COMMIT % ("changes not staged: the commit would leave out what verify checked "
+                                        "(git add them, or git commit -a)")
+        return None
+    return None
 
 
 def mandate_branch(repo):
@@ -1625,10 +1748,11 @@ def switch_sub(seg, k):
 
 
 def mandate_cmd(cmd, cwd):
-    """The decision for `devproc-unattended push|pr`: an ask that says what goes where (D-10: the push and the
-    pull request always need the owner's go, also in unattended mode), a deny on a leak or a privacy hit, or
+    """The decision for `devproc-unattended push|pr|ship`: one ask that says what goes where (D-10: the push and
+    the pull request always need the owner's go, also in unattended mode), a deny on a leak or a privacy hit, or
     None for a --dry-run, which only prints the command. "skip" when the command does not run them."""
-    runs = [(seg, k) for seg, k in switch_runs(cmd, cwd) if seg is not None and switch_sub(seg, k) in ("push", "pr")]
+    runs = [(seg, k) for seg, k in switch_runs(cmd, cwd)
+            if seg is not None and switch_sub(seg, k) in ("push", "pr", "ship")]
     if not runs:
         return "skip"
     head = "devproc (P17, unattended mode): "
@@ -1637,7 +1761,7 @@ def mandate_cmd(cmd, cwd):
     word = seg[0] if seg else ""
     if (len(runs) != 1 or len(segs) != 1 or k != 0
             or not (word == "devproc-unattended" or ("/" in word and os.path.realpath(os.path.join(cwd, word)) == OWN_SWITCH))):
-        return ("ask", head + "run `devproc-unattended push` or `devproc-unattended pr ...` alone, as a plain "
+        return ("ask", head + "run `devproc-unattended ship ...` (or `push`, or `pr ...`) alone, as a plain "
                 "command (no prefix, wrapper, other path or other command). It needs the owner's explicit go.")
     # Claude Code puts plugin bin/ folders after the session's PATH, which is the PATH this hook sees: a
     # devproc-unattended found there would run instead of this plugin's
@@ -1656,9 +1780,9 @@ def mandate_cmd(cmd, cwd):
         m = {}
     dry = "--dry-run" in seg[2:]
     sub, args = switch_sub(seg, k), [a for a in seg[2:] if a != "--dry-run"]
-    if sub == "push":
-        if args:
-            return ("ask", head + "`devproc-unattended push` takes no arguments. It needs the owner's explicit go.")
+    if sub == "push" and args:
+        return ("ask", head + "`devproc-unattended push` takes no arguments. It needs the owner's explicit go.")
+    if sub in ("push", "ship"):
         hits, note = leak_scan(cwd, "unpushed", "origin", ["origin", branch])
         if hits is None:
             return ("ask", head + "leak scan could NOT run (%s). It needs the owner's explicit go." % note)
@@ -1666,30 +1790,39 @@ def mandate_cmd(cmd, cwd):
             return ("deny", "devproc (P8): push blocked. leak scan found %d hit(s) (%s):\n%s\nRemove them from "
                     "the commits (made-up values for private data). %s" % (len(hits), note, fmt_hits(hits),
                                                                          ALLOW_HINT))
+    push_text = ("push the branch %s to %s (origin's push URL when unattended mode was switched on). Leak scan "
+                 "clean (%s)" % (branch, m.get("pushurl") or "origin", note)) if sub in ("push", "ship") else ""
+    if sub == "push":
         if dry:
             return None
-        return ("ask", head + "push the branch %s to %s (origin's push URL when unattended mode was switched "
-                "on). Leak scan clean (%s). The push needs the owner's explicit go, also in unattended mode."
-                % (branch, m.get("pushurl") or "origin", note))
+        return ("ask", head + push_text + ". The push needs the owner's explicit go, also in unattended mode.")
     take = {"--title", "--body-file", "--base"}
-    words, k2 = ["gh", "pr", "create", "--head", branch], 0
+    words, k2, title = ["gh", "pr", "create", "--head", branch], 0, ""
     while k2 < len(args):
         a = args[k2]
         if a in take and k2 + 1 < len(args):
             words += [a, args[k2 + 1]]
+            title = args[k2 + 1] if a == "--title" else title
             k2 += 2
         elif a == "--draft":
             k2 += 1
         else:
-            return ("ask", head + "`devproc-unattended pr` takes --title, --body-file, --base and --draft only. "
-                    "It needs the owner's explicit go.")
+            return ("ask", head + "`devproc-unattended %s` takes --title, --body-file, --base and --draft only. "
+                    "It needs the owner's explicit go." % sub)
     pdeny, _ = outward(" ".join(shlex.quote(w) for w in words), cwd)
     if pdeny:
         return ("deny", "\n".join(pdeny))
     if dry:
         return None
-    return ("ask", head + "open the pull request of %s on %s. Privacy scan of its text: clean. The pull request "
-            "needs the owner's explicit go, also in unattended mode." % (branch, m.get("ghrepo") or "origin's repo"))
+    # the agent writes the title: quoted, one line and cut short, so it cannot read as the guard's own words
+    shown = " ".join(title.split())
+    shown = json.dumps(shown[:100] + ("..." if len(shown) > 100 else ""))
+    pr_text = ("open the pull request of %s on %s (title, as the agent wrote it: %s). Privacy scan of its text: "
+               "clean" % (branch, m.get("ghrepo") or "origin's repo", shown))
+    if sub == "ship":
+        return ("ask", head + push_text + "; then " + pr_text + ". Push and pull request need the owner's explicit "
+                "go, once, also in unattended mode.")
+    return ("ask", head + pr_text + ". The pull request needs the owner's explicit go, also in unattended mode.")
 
 
 def mandate_write(tool, tin, cwd):
@@ -1745,6 +1878,10 @@ def outward(cmd, cwd):
                 continue
             hits, note, what, publishes = r
         else:
+            if kind in ("commit", "merge", "commit-tree"):  # before the listing check: a merge without -m commits too
+                gate = unattended_commit_gate(d, kind, rest)
+                if gate and gate not in deny:
+                    deny.append(gate)
             r = git_call_hits(kind, d, rest, stdin, idn)
             if r is None:
                 continue
@@ -1944,9 +2081,17 @@ if __name__ == "__main__":
         sys.exit(cli_scan(a[0][7:], a[1]))
     if len(a) == 2 and a[0] == "--scan-text":
         sys.exit(cli_text(a[1]))
+    if len(a) == 2 and a[0] == "--tree-state":  # /devproc:verify saves this as tree.txt, first thing
+        top = toplevel(a[1])
+        state = tree_state(top) if top else None
+        if state is None:
+            sys.stderr.write("devproc: tree state could NOT be read (not a git repo, or git failed)\n")
+            sys.exit(2)
+        print(state)
+        sys.exit(0)
     if a:
         sys.stderr.write("usage: guard.py [--version | --scan-worktree DIR | --scan-unpushed DIR | "
-                         "--scan-history DIR | --scan-text FILE]\n"
+                         "--scan-history DIR | --scan-text FILE | --tree-state DIR]\n"
                          "  with no arguments it runs as the hook: one event (JSON) on stdin\n")
         sys.exit(2)
     sys.exit(hook_main())

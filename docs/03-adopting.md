@@ -116,7 +116,9 @@ Direct push to the default branch stays the default flow: devproc gates and scan
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-04, version 0.2.14)
+## Test evidence (2026-12-05, version 0.2.15)
+
+0.2.15 sets out three modes, which govern step gates, questions and decisions only (Claude Code's own permission mode is left to the owner): step-gated, autonomous and unattended. In unattended mode the Recommended option is taken and recorded, the four hard stops still ask, the guard denies a `git commit` unless it records exactly what the task's latest clean `/devproc:verify` checked, and `devproc-unattended ship` makes push and pull request one ask. On 0.2.15: guard self-test 441/441, guard mutants 203/203, unattended test 42/42 (30/30 planted defects), smoke 9/9, tracker test 65/65, `tests/e2e-parallel.py` 0 failures, the serial `tests/installer-e2e.sh` 451/451, the kill sweep 190/190. Details in DESIGN.md section 6.
 
 0.2.14 adds unattended mode: on the owner's switch the agent runs the whole task on its one branch without asking for each step; the push and the pull request ask once each (`devproc-unattended push` and `pr`). On 0.2.14: guard self-test 393/393, guard mutants 171/171, unattended test 36/36 (25/25 planted defects), smoke 9/9, tracker test 65/65, `tests/e2e-parallel.py` 0 failures (168 s), the serial `tests/installer-e2e.sh` 451/451, the kill sweep 190/190. Details in DESIGN.md section 6.
 

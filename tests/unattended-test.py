@@ -42,6 +42,13 @@ MUTANTS = [
     ("repo not checked", '    if not common or os.path.realpath(common) != m.get("repo"):', '    if False:'),
     ("push URL not checked in valid", '    if not m.get("pushurl") or push_urls(cwd) != [m["pushurl"]]:', '    if False:'),
     ("body file not checked", '    if not os.path.isfile(os.path.join(cwd, a.body_file)):', '    if False:'),
+    ("ship pushes before checking the PR", '    cmd = pr_cmd(root, cwd, args, "ship")\n    rc = push(root, cwd, dry)\n',
+     '    rc = push(root, cwd, dry)\n    cmd = pr_cmd(root, cwd, args, "ship")\n'),
+    ("ship opens the PR after a failed push", "    rc = push(root, cwd, dry)\n    if rc:\n        return rc\n",
+     "    rc = push(root, cwd, dry)\n    if False:\n        return rc\n"),
+    ("ship skips the push", "    rc = push(root, cwd, dry)\n    if rc:\n        return rc\n", "    rc = 0\n    if rc:\n        return rc\n"),
+    ("ship hides a failed PR after the push", "    if rc:  # the branch is on origin now", "    if False:  # the branch is on origin now"),
+    ("ship not dispatched", "            return 1 if ship(root, cwd, argv[1:], dry) else 0", "            return 0"),
     ("base not checked", '    if a.base is not None and not re.match', '    if False and a.base is not None and not re.match'),
     ("status keeps a stale mandate", "    except Refused as e:\n        try:\n            os.remove(path)\n",
      "    except Refused as e:\n        try:\n            pass\n"),
@@ -276,6 +283,49 @@ def cases(script):
         check("pr: a missing body file -> exit 1", rc == 1 and "no such body file" in out, out)
         rc, out = run(script, ["pr", "--title", "T", "--body-file", "b.md", "--base", "a b", "--dry-run"], d)
         check("pr: an odd base name -> exit 1", rc == 1 and "odd base" in out, out)
+        # ship (item 23): push, then the pull request, in one command; the PR is checked before the push
+        rc, out = run(script, ["ship", "--title", "T", "--body-file", "b.md", "--draft", "--dry-run"], d)
+        check("ship: push first, then the PR, exact commands", rc == 0 and out.index(
+            "would run: git push --no-follow-tags --recurse-submodules=no %s.git HEAD:refs/heads/item-9-x" % d)
+              < out.index("would run: gh pr create --repo example/demo --head item-9-x --title T --body-file b.md "
+                          "--draft") if "gh pr create" in out and "git push" in out else False, out)
+        fake = os.path.join(root, "fakebin")
+        os.makedirs(fake)
+        with open(os.path.join(fake, "gh"), "w") as fh:
+            fh.write('#!/bin/sh\necho "$@" >> "%s"\n' % os.path.join(root, "gh.log"))
+        os.chmod(os.path.join(fake, "gh"), 0o755)
+        fenv = dict(ENV, PATH=fake + os.pathsep + ENV.get("PATH", ""))
+        rc, out = run(script, ["ship", "--title", "T", "--body-file", "nope.md"], d, env=fenv)
+        check("ship: a missing body file pushes nothing", rc == 1 and "no such body file" in out
+              and remote_ref(d, "refs/heads/item-9-x") is None and not os.path.exists(os.path.join(root, "gh.log")),
+              out)
+        with open(d + ".git/hooks/pre-receive", "w") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        os.chmod(d + ".git/hooks/pre-receive", 0o755)
+        rc, out = run(script, ["ship", "--title", "T", "--body-file", "b.md"], d, env=fenv)
+        check("ship: a failed push opens no PR", rc == 1 and not os.path.exists(os.path.join(root, "gh.log")), out)
+        os.remove(d + ".git/hooks/pre-receive")
+        rc, out = run(script, ["ship", "--title", "T", "--body-file", "b.md"], d, env=fenv)
+        with open(os.path.join(root, "gh.log")) if os.path.exists(os.path.join(root, "gh.log")) else open(os.devnull) as fh:
+            ghlog = fh.read()
+        check("ship: pushes the branch, then opens the PR", rc == 0 and remote_ref(d, "refs/heads/item-9-x")
+              and ghlog == "pr create --repo example/demo --head item-9-x --title T --body-file b.md\n", out + ghlog)
+        failing = os.path.join(root, "failbin")  # gh fails after the push (no auth, a PR already there)
+        os.makedirs(failing)
+        with open(os.path.join(failing, "gh"), "w") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        os.chmod(os.path.join(failing, "gh"), 0o755)
+        rc, out = run(script, ["ship", "--title", "T", "--body-file", "b.md"], d,
+                      env=dict(ENV, PATH=failing + os.pathsep + ENV.get("PATH", "")))
+        check("ship: a failed PR after the push says so and not to ship again", rc == 1
+              and "pull request was NOT opened" in out and "Do not run ship again" in out, out)
+        d = started(root, "r7")
+        with open(os.path.join(d, "b.md"), "w") as fh:
+            fh.write("Work.\n")
+        run(script, ["on"], d)
+        rc, out = run(script, ["ship", "--title", "T", "--body-file", "b.md"], d, env=fenv)
+        check("ship: origin not on GitHub pushes nothing", rc == 1 and "not a GitHub repo" in out
+              and remote_ref(d, "refs/heads/item-9-x") is None, out)
         d = project(root, "p9", status="parked 2026-12-04: x")
         rc, out = run(script, ["on"], d)
         check("on: parked task -> exit 1", rc == 1 and mandate(d) is None, out)

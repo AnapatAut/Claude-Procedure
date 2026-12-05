@@ -5,11 +5,13 @@
     devproc-unattended push [--dry-run]      (push the task branch to origin's recorded push URL)
     devproc-unattended pr --title T --body-file F [--base B] [--draft] [--dry-run]
                                              (open the task branch's pull request on origin's recorded repo)
+    devproc-unattended ship --title T --body-file F [--base B] [--draft] [--dry-run]
+                                             (push, then open the pull request: one command, one ask)
     unattended.py --hook                     (PostToolUse hook on the choice prompt; event on stdin)
 
 In unattended mode the agent runs the whole task without asks, commits included, on the task's one branch.
-The push and the pull request still need the owner's go, once each (D-10): the guard asks on `push` and
-`pr` and says what goes where. They build the exact commands themselves (an explicit push URL and refspec,
+The push and the pull request still need the owner's go: `ship` does both, and the guard asks once and says
+what goes where (`push` and `pr` alone ask too). They build the exact commands themselves (an explicit push URL and refspec,
 no tags, no submodules, git and gh run without GIT_* or GH_REPO/GH_HOST variables) and refuse when git's
 config or hooks changed since switch-on, or when a remote is configured under a URL. A local check cannot
 stop an agent that runs as the same user from steering git another way: the owner's go is the limit.
@@ -191,8 +193,9 @@ def push(root, cwd, dry):
     return rc
 
 
-def pr(root, cwd, args, dry):
-    p = argparse.ArgumentParser(prog="devproc-unattended pr")
+def pr_cmd(root, cwd, args, prog):
+    """The exact gh command for the task branch's pull request; every argument is checked here."""
+    p = argparse.ArgumentParser(prog="devproc-unattended " + prog)
     p.add_argument("--title", required=True)
     p.add_argument("--body-file", required=True)
     p.add_argument("--base")
@@ -207,8 +210,25 @@ def pr(root, cwd, args, dry):
         raise Refused("odd base branch name %r" % a.base)
     cmd = ["gh", "pr", "create", "--repo", m["ghrepo"], "--head", m["branch"], "--title", a.title,
            "--body-file", a.body_file]
-    cmd += (["--base", a.base] if a.base else []) + (["--draft"] if a.draft else [])
-    return run(cmd, cwd, dry)
+    return cmd + (["--base", a.base] if a.base else []) + (["--draft"] if a.draft else [])
+
+
+def pr(root, cwd, args, dry):
+    return run(pr_cmd(root, cwd, args, "pr"), cwd, dry)
+
+
+def ship(root, cwd, args, dry):
+    """Push the task branch, then open its pull request. The PR is checked first, so a bad argument pushes nothing."""
+    cmd = pr_cmd(root, cwd, args, "ship")
+    rc = push(root, cwd, dry)
+    if rc:
+        return rc
+    rc = run(cmd, cwd, dry)
+    if rc:  # the branch is on origin now: a second ship would push again for nothing
+        print("devproc-unattended: the branch was pushed, but the pull request was NOT opened (gh exit %d). "
+              "Do not run ship again: fix the cause, then open it with `devproc-unattended pr`." % rc,
+              file=sys.stderr)
+    return rc
 
 
 def status(root):
@@ -262,10 +282,12 @@ def hook(raw):
     try:
         m = switch_on(root, "the owner's choice prompt", cwd)
         note = ("devproc: unattended mode is on for task %s, branch %s. Switch to that branch first (git switch -c "
-                "%s), then run the whole task without asking for each step, commits included. Push it only with "
-                "`devproc-unattended push` and open its pull request only with `devproc-unattended pr --title T "
-                "--body-file F`: each asks the owner once, at the end; everything else asks as before, and leaks are "
-                "still denied. Changing git's config or hooks ends the mandate. The owner switches it off with: "
+                "%s), then run the whole task without asking for each step: take the Recommended option for questions "
+                "and decisions and record them as auto-taken; still stop on the hard stops (security finding, shared "
+                "or production DB write, deploy or tracker Done, environment failure). Commit only after a clean "
+                "/devproc:verify made after your last change (the guard refuses otherwise). At the end, push and open "
+                "the pull request with `devproc-unattended ship --title T --body-file F`: one ask to the owner; "
+                "everything else asks as before, and leaks are still denied. Changing git's config or hooks ends the mandate. The owner switches it off with: "
                 "! devproc-unattended off" % (m["task"], m["branch"], m["branch"]))
     except Refused as e:
         note = "devproc: unattended mode was NOT switched on: %s." % e
@@ -278,7 +300,8 @@ def main(argv):
         return hook(sys.stdin.read())
     dry = "--dry-run" in argv
     argv = [a for a in argv if a != "--dry-run"]
-    if not argv or argv[0] not in ("on", "off", "status", "push", "pr") or (argv[0] != "pr" and len(argv) != 1):
+    if (not argv or argv[0] not in ("on", "off", "status", "push", "pr", "ship")
+            or (argv[0] not in ("pr", "ship") and len(argv) != 1)):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     cwd = os.getcwd()
@@ -300,6 +323,8 @@ def main(argv):
             return 1 if push(root, cwd, dry) else 0
         elif argv[0] == "pr":
             return 1 if pr(root, cwd, argv[1:], dry) else 0
+        elif argv[0] == "ship":
+            return 1 if ship(root, cwd, argv[1:], dry) else 0
         else:
             print(status(root))
     except Refused as e:

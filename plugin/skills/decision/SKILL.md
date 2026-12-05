@@ -15,6 +15,7 @@ Record a decision for: `$ARGUMENTS`.
    - Two kinds. A **proceed gate** (go for a step, apply, commit, push, deploy, close, mark closed): header `Proceed?`, the question starts with "How to proceed:", options such as "<do the step> (Recommended)", "Wait", and "Undo" where it applies. A **decision** (product, scope, design, a file's content): a short topic header (at most 12 characters).
    - Open values (item ids, a command, a reason): offer the likely values as options; the owner types any other in the host's free-text answer.
    - In an autonomous run, skip a proceed gate the written mandate in `TASK.md` covers. Never skip a stop-list item (`10-modes.md`).
+   - In an unattended run (`Mode: unattended`, `devproc-unattended status` says on), do not ask: take the Recommended option and record it as below, with `Answer: auto-taken (unattended): "<label>"`, or a gate line ending `auto-taken (unattended)`. Never auto-take a hard stop (`10-modes.md`), or the commit gate's question about an untracked file you did not make or a path flagged assume-unchanged or skip-worktree: ask it.
    - A dismissed prompt is no answer: do not go on. A message the owner writes instead counts only if it answers this question; an unclear or unrelated message ("ok", another topic) is no answer: ask again. "Proceed" in the owner's own words still means apply, verify and present, never commit.
    Do not record your own guess as an answer.
 3. A decision's id: highest existing `D-nn` + 1, two digits. A gate line has no id.
