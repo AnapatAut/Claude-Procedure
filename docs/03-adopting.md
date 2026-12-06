@@ -116,7 +116,9 @@ Direct push to the default branch stays the default flow: devproc gates and scan
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-06, version 0.2.20)
+## Test evidence (2026-12-06, version 0.2.21)
+
+0.2.21: the Mode question recommends the cleanest mode for the task (item 38). Before, `/devproc:start` always recommended step-gated. Now the question says in one line each whether autonomous and unattended are clean for this task, and why; when unsure it recommends the safer mode. Unattended is not clean when the task touches security code or devproc's own gate, mode or stop rules, has a ruling you should make, or has a hard stop in range. The usage test checks each condition, with 38 planted changes reported.
 
 0.2.20: the guard reports its own version (item 37). 0.2.19 kept the old version number in `guard.py`, so the note at session start and `.claude/devproc/session-version` said 0.2.18. A self-test case now fails when `guard.py` and `plugin.json` name different versions. Guard self-test 598/598.
 

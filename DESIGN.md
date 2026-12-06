@@ -1,4 +1,4 @@
-# devproc: the general procedure as Claude Code config (design, 2026-12-06, version 0.2.20)
+# devproc: the general procedure as Claude Code config (design, 2026-12-06, version 0.2.21)
 
 Usage: `README.md`. The procedure it packages: `docs/PROCEDURE.md`.
 
@@ -144,7 +144,9 @@ Nothing is written to `~/.claude/settings.json` or `~/.claude/rules/`. Outside t
 - A project that already has its own procedure keeps it: rule `00-precedence.md` says the project's own procedure wins over this base.
 - Inside git, only the top level of the main checkout can be a target; a linked worktree points to its main checkout.
 
-## 6. Test evidence (2026-12-06, versions 0.2.2 to 0.2.20)
+## 6. Test evidence (2026-12-06, versions 0.2.2 to 0.2.21)
+
+0.2.21 makes the Mode question recommend the cleanest mode for the task (item 38, task 2026-12-06-mode-recommendation): `/devproc:start` always recommended step-gated, and `/devproc:mode` the argument's or the current mode. The reading lives in one place, skill `decision` ("Mode question"): autonomous is clean when the units are known, each has a check that can fail and no hard stop is in range (a Heavy profile or a new kind of change blocks it); unattended needs all of that, a Light or Standard profile, no ruling the owner should make, no security code and no gate, mode or stop rule touched, and no unruled behaviour a user would see. The question says in one line each whether autonomous and unattended are clean, and why; when unsure it leans down; after a pause the previous mode still comes first. Ruling D-01 (auto-taken): a checklist in the skill text, not a script, since TASK.md is free text. `tests/usage-test.py` checks 20 required texts, each safety condition inside its own bullet, and 2 refused texts, with 38 planted changes reported; a gutted reading in a scratch copy of the plugin turns it red. Three independent review rounds: round 1 found one blocker (no Expected-changes row) and six should-fixes (the test passed with the reading gutted; unattended was weaker than autonomous in one place; security code did not block unattended; the new rule sentence clashed with the pause flow; evidence gaps), all fixed; rounds 2 and 3 found none. Guard self-test 598/598; unattended test 111/111; tracker test 93/93.
 
 0.2.20 fixes the version the guard reports (item 37, task 2026-12-06-guard-version-match): the 0.2.19 release kept `VERSION = "0.2.18"` in `guard.py`, so the session-start note and `.claude/devproc/session-version` said 0.2.18 in a folder with 0.2.19 installed. `VERSION` now matches `plugin.json`, and a self-test case checks that the version the first session start says and records, and `guard.py --version`, equal the version in `plugin.json` beside the guard; with `VERSION` set back to the old value it is the one failing case (597/598). Guard self-test 598/598.
 
