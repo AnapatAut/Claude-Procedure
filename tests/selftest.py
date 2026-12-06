@@ -1564,6 +1564,14 @@ def main():
     vcase("first start says it", r1.returncode == 0 and "first session here since install" in r1.stdout
           and "/devproc:usage" in r1.stdout and '"SessionStart"' in r1.stdout, r1.stdout)
     vcase("first start records it", rec.strip() != "", rec)
+    # item 37: the version said and recorded is the release's own, from plugin.json beside the guard (0.2.19
+    # shipped guard.py saying 0.2.18)
+    pj = os.path.join(os.path.dirname(os.path.dirname(GUARD)), ".claude-plugin", "plugin.json")
+    want_v = json.load(open(pj, encoding="utf-8")).get("version", "") if os.path.isfile(pj) else ""
+    rv = subprocess.run([sys.executable, "-I", GUARD, "--version"], capture_output=True, text=True, env=ENV, timeout=60)
+    vcase("version is plugin.json's", want_v != "" and rec.strip() == want_v and rv.stdout.strip() == want_v
+          and ("devproc is now %s " % want_v) in r1.stdout,
+          "plugin.json %r, recorded %r, --version %r" % (want_v, rec.strip(), rv.stdout.strip()))
     r2 = start(env_v, proj_v)
     vcase("second start silent", r2.returncode == 0 and r2.stdout == "", r2.stdout)
     write(sv, "0.0.1\n")

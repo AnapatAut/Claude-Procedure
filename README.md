@@ -82,7 +82,7 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
 - `<dir>` in a git repo must be the **top level of the main checkout**: Claude Code keeps local plugin settings there. A subdirectory or a linked worktree is refused, and the message names the right directory.
 - After an install, upgrade or repair, the installer ends with what to tell open Claude Code sessions in `<dir>`: run `/reload-plugins` (it loads the guard, hooks, skills and agent); the rule files load at session start, `/clear` or compaction; read the skill `/devproc:usage`. The next session start in `<dir>` says once that the version changed (since 0.2.18).
 - Each installed directory runs **its own read-only snapshot** of the plugin, `<dir>/.claude/devproc/dist/<version>/`, registered as a marketplace of its own (`devproc-<id>`). Editing or pulling the clone changes no installed directory, and directories can be on different versions.
-- **A version's code never changes.** After any change under `plugin/`, raise `version` in `plugin/.claude-plugin/plugin.json`, then run `install.sh --upgrade --apply <dir>` per directory. An upgrade from a changed source with the same version is refused.
+- **A version's code never changes.** After any change under `plugin/`, raise `version` in `plugin/.claude-plugin/plugin.json` and `VERSION` in `plugin/scripts/guard.py` to the same value (`tests/selftest.py` fails when they differ), then run `install.sh --upgrade --apply <dir>` per directory. An upgrade from a changed source with the same version is refused.
 - Moved or copied a project folder? `--status` reports it and `--repair` fixes it (or `--upgrade`, when the source is at a newer version: it fixes the same problems). The folder gets a marketplace named for its new place; the original is not touched. Until the repair, a session in a moved folder runs without devproc, and a session in a copy loads the original's snapshot.
 - devproc 0.2.0 ran the plugin live from the clone in every directory (its docs wrongly said it ran a cached copy). `--upgrade` moves a 0.2.0 directory to its own snapshot.
 - **Install only with `install.sh`.** Do not add this repo with `/plugin marketplace add`: that gives the hook and skills without the rules and config, and possibly at user scope, so in every project.
@@ -120,7 +120,7 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
 - **Changing the base (a fork):**
   - seed files are in `plugin/templates/`; an upgrade applies them only to directory copies still as seeded;
   - skills, agent and hook are in `plugin/skills/`, `plugin/agents/`, `plugin/scripts/guard.py`;
-  - after a change, run the tests, raise `version` in `plugin/.claude-plugin/plugin.json`, then run `install.sh --upgrade --apply <dir>` in each directory.
+  - after a change, run the tests, raise `version` in `plugin/.claude-plugin/plugin.json` and `VERSION` in `plugin/scripts/guard.py` to the same value, then run `install.sh --upgrade --apply <dir>` in each directory.
 - **Renaming:** the plugin name `devproc` is fixed in `lib/devproc_install.py`, `.claude-plugin/marketplace.json`, `plugin/.claude-plugin/plugin.json`, `tests/installer-e2e.sh`, the docs, and every `/devproc:` reference in the rules and skills. Change them all together. The folder names `.claude/devproc/` and `.claude/rules/devproc/` are separate and can stay.
 
 ## Safety
