@@ -38,6 +38,20 @@ for k in [k for k in ENV if k.startswith("GIT_CONFIG_KEY_") or k.startswith("GIT
 # a caller's PATH may hold another devproc's bin/ (Claude Code puts an installed plugin's bin/ on
 # the session's PATH): the cases that put a devproc command first on PATH do so themselves
 DEVPROC_COMMANDS = ("devproc", "devproc-unattended")
+# item 34: with SELFTEST_FAIL_FAST=1 the run stops at its first red case (tests/guard-mutants.py sets it: one
+# red case is what "caught" means); without it every case runs and is reported, as before
+FAIL_FAST = os.environ.get("SELFTEST_FAIL_FAST") == "1"
+TMP = []
+
+
+class FailFast(Exception):
+    pass
+
+
+def stop(ok):
+    """After a case's line is printed: end the run at the first red case when SELFTEST_FAIL_FAST=1."""
+    if FAIL_FAST and not ok:
+        raise FailFast()
 ENV["PATH"] = os.pathsep.join(d for d in ENV.get("PATH", "").split(os.pathsep)
                               if not any(os.path.isfile(os.path.join(d, c)) for c in DEVPROC_COMMANDS))
 # planted values are built at run time so this file holds no literal secret
@@ -1246,6 +1260,18 @@ def privacy_cli(tmp, pushed, untracked):
 
 
 def main():
+    try:
+        return run()
+    except FailFast:
+        tmp = TMP[-1]
+        subprocess.run(["chmod", "-R", "u+w", tmp])  # a case makes a devproc folder read-only
+        os.chdir(os.path.dirname(tmp))
+        subprocess.run(["rm", "-rf", tmp])
+        print("selftest: stopped at the first red case (SELFTEST_FAIL_FAST=1)")
+        return 1
+
+
+def run():
     if not GUARD or not os.path.isfile(GUARD):
         print(__doc__)
         return 2
@@ -1255,6 +1281,7 @@ def main():
               "not test what they say" % ", ".join(left))
         return 2
     tmp = tempfile.mkdtemp(prefix="devproc-selftest-")
+    TMP.append(tmp)
     # every guard call starts in a folder of this test: an event without a cwd makes the guard look at
     # the folder it was started in, and the caller's may be a live devproc folder (its switch files)
     os.makedirs(os.path.join(tmp, "cwd"))
@@ -1434,6 +1461,7 @@ def main():
         bad += not ok
         print("%s  %-26s want=%-5s got=%-5s %s" % ("ok " if ok else "BAD", name, want, got,
                                                   "" if ok else why.replace("\n", " | ")[:160]))
+        stop(ok)
 
     # CLI scans
     r = subprocess.run([sys.executable, "-I", GUARD, "--scan-worktree", worktree],
@@ -1441,11 +1469,13 @@ def main():
     ok = r.returncode == 1 and FAKE_KEY not in r.stdout
     bad += not ok
     print("%s  %-26s want=exit1, no secret echoed got=exit%d" % ("ok " if ok else "BAD", "scan-worktree hit", r.returncode))
+    stop(ok)
     r = subprocess.run([sys.executable, "-I", GUARD, "--scan-unpushed", clean],
                        capture_output=True, text=True, env=ENV, stdin=subprocess.DEVNULL, timeout=60)
     ok = r.returncode == 0
     bad += not ok
     print("%s  %-26s want=exit0 got=exit%d" % ("ok " if ok else "BAD", "scan-unpushed clean", r.returncode))
+    stop(ok)
     for label, mode, d, want in (("scan-worktree untracked", "--scan-worktree", untracked, 1),
                                  ("scan non-git dir", "--scan-worktree", nogit, 2),
                                  ("scan bad regex", "--scan-unpushed", badrx, 2)):
@@ -1454,6 +1484,7 @@ def main():
         ok = r.returncode == want
         bad += not ok
         print("%s  %-26s want=exit%d got=exit%d" % ("ok " if ok else "BAD", label, want, r.returncode))
+        stop(ok)
     for label, args in (("scan without DIR -> usage", ["--scan-worktree"]),
                         ("unknown option -> usage", ["--scan"])):
         r = subprocess.run([sys.executable, "-I", GUARD] + args, capture_output=True, text=True,
@@ -1461,11 +1492,13 @@ def main():
         ok = r.returncode == 2
         bad += not ok
         print("%s  %-26s want=exit2 got=exit%d" % ("ok " if ok else "BAD", label, r.returncode))
+        stop(ok)
     extra = 5
     _, why = run_guard(bash("git push", leaky))
     ok = FAKE_KEY not in why
     bad += not ok
     print("%s  %-26s secret not echoed in deny reason" % ("ok " if ok else "BAD", "deny reason"))
+    stop(ok)
     for label, args, want, inp in privacy_cli(tmp, two, untracked):
         r = subprocess.run([sys.executable, "-I", GUARD] + args, capture_output=True, text=True,
                            env=ENV, input=inp, timeout=60)
@@ -1474,6 +1507,7 @@ def main():
         extra += 1
         print("%s  %-26s want=exit%d got=exit%d %s" % ("ok " if ok else "BAD", label, want, r.returncode,
                                                       "" if ok else r.stdout.replace("\n", " | ")[:200]))
+        stop(ok)
 
     # item 25, D-01: PermissionRequest hooks that are not devproc's (a fake HOME holds the user's files)
     fh = os.path.join(tmp, "fh")
@@ -1538,6 +1572,7 @@ def main():
         extra += 1
         print("%s  %-26s want=exit%d got=exit%d %s" % ("ok " if ok else "BAD", "foreign hooks: " + label, want,
                                                       r.returncode, "" if ok else r.stdout[:200]))
+        stop(ok)
     def start(env, proj):
         return subprocess.run([sys.executable, "-I", GUARD, "--session-start"], capture_output=True, text=True,
                               env=env, input=json.dumps({"hook_event_name": "SessionStart", "cwd": proj}), timeout=60)
@@ -1550,6 +1585,7 @@ def main():
         bad += not ok
         extra += 1
         print("%s  %-26s %s" % ("ok " if ok else "BAD", label, "" if ok else r.stdout[:200]))
+        stop(ok)
 
     # item 32: once per devproc version per folder, the note to read /devproc:usage and the rules again
     def vcase(label, ok, out):
@@ -1557,6 +1593,7 @@ def main():
         bad += not ok
         extra += 1
         print("%s  %-26s %s" % ("ok " if ok else "BAD", "session start: " + label, "" if ok else out[:240]))
+        stop(ok)
     env_v, proj_v = fh_case("v")
     sv = os.path.join(proj_v, ".claude", "devproc", "session-version")
     r1 = start(env_v, proj_v)

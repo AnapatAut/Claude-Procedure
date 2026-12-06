@@ -171,14 +171,15 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
 ## Tests
 
 ```bash
-python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 597 cases, exit 0
+python3 -I tests/selftest.py plugin/scripts/guard.py   # guard: 598 cases, exit 0 (SELFTEST_FAIL_FAST=1 stops at the first red case)
 python3 -I tests/selftest.py tests/mutant_noop.py      # must exit 1
 python3 -I tests/tracker-test.py plugin/scripts/tracker.py  # tracker link: ids, refs, commands, Ticket line, commit subjects
 python3 -I tests/unattended-test.py                    # modes: the Mode, Mandate, Push, commit+push and Post answer hook, pause, status, push, pr and ship: 111 cases (--mutants: 89 planted defects, each must turn it red)
 python3 -I tests/tracker-mutants.py                    # 43 planted defects in tracker.py, each must turn its test red
-python3 -I tests/usage-test.py                         # the usage guide (skill usage) against the plugin's skills, devproc subcommands and prompt labels, a "what it does" text and example per command, the feedback section, plus 14 planted changes it must report
+python3 -I tests/usage-test.py                         # the usage guide (skill usage) against the plugin's skills, devproc subcommands and prompt labels, a "what it does" text and example per command, the feedback section, the Mode question's reading, plus 38 planted changes it must report
 python3 -I tests/smoke.py plugin/scripts/guard.py      # the installer's few cases, under a second (exit 1 on tests/mutant_noop.py)
-python3 -I tests/guard-mutants.py                      # 294 planted defects in the privacy, gh, task, tracker-post, modes, push-pass, post-pass, commit+push, CURRENT, PermissionRequest-warning, session-start version note and commit-gate checks, each must turn the self-test red
+python3 -I tests/guard-mutants.py --changed            # the planted defects on guard lines changed since the last tag, and new ones (all of them when the self-test, tracker.py, bin/ or plugin.json changed); seconds to minutes
+python3 -I tests/guard-mutants.py                      # all 294 planted defects in the privacy, gh, task, tracker-post, modes, push-pass, post-pass, commit+push, CURRENT, PermissionRequest-warning, session-start version note and commit-gate checks, each must turn the self-test red; one per CPU (-j N), fail-fast, after a control run of the unchanged guard (about 17 min on 8 CPUs; before a release)
 python3 -I tests/e2e-parallel.py                       # the e2e below as 53 independent units, one per CPU, real CLI (about 3 min on 8 CPUs)
 tests/installer-e2e.sh                                 # the same checks in one serial run: sandbox CLAUDE_CONFIG_DIR + throwaway dirs (about 18 min; before a release; needs the v0.2.0 tag, or OLD_SRC)
 tests/installer-killsweep.sh                           # SIGKILL before every step of install, upgrade, uninstall: 190 checks

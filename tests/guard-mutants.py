@@ -1,22 +1,42 @@
 #!/usr/bin/env python3
 """Planted defects for the guard's privacy checks (P9: a check that cannot fail proves nothing).
 
-usage: guard-mutants.py
+usage: guard-mutants.py [-j N] [--changed[=REF]]
 
 Each mutant is one exact text change to a copy of plugin/scripts/guard.py that breaks one check.
 The self-test must fail (exit 1) on every mutant. Exit 0 = every mutant was caught; exit 1 = a
-mutant survived (the self-test misses that defect) or a change no longer applies to the source.
+mutant survived (the self-test misses that defect), a change no longer applies to the source, a
+run crashed, hung or failed, or the control failed; exit 2 = usage, or git cannot diff (--changed).
 Copies live in a temp dir; the source is never changed.
+
+-j N        mutants at a time (default: the number of CPUs; measured on 8 CPUs: 996 s with 8,
+            1582 s with 4)
+--changed   only the mutants whose text lies on lines of guard.py changed since REF (default: the
+            latest v* tag, uncommitted changes included), and the mutants added or changed in this
+            file since REF; a change since REF to tests/selftest.py or to a file it runs through
+            the copy (plugin/scripts/tracker.py, plugin/bin/, plugin.json) runs them all. A guard
+            change off a mutant's lines can still let it survive: the full run stays the release check.
+Each self-test runs with SELFTEST_FAIL_FAST=1 (it stops at its first red case: one red case is
+what "caught" means) and starts in a scratch folder of its own, never in the caller's (rule M-10).
+A control run comes first: the unchanged guard in the same setup must pass the self-test, else
+nothing runs (a red case from the setup would make every mutant look caught). A mutant counts as
+caught only on exit 1 with a red case line; exit 1 without one (a crash), a hang or an error is BAD.
 """
+import ast
+import concurrent.futures
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GUARD = os.path.join(HERE, "..", "plugin", "scripts", "guard.py")
 SELFTEST = os.path.join(HERE, "selftest.py")
+REPO = os.path.abspath(os.path.join(HERE, ".."))
+USAGE = "usage: tests/guard-mutants.py [-j N] [--changed[=REF]]"
 
 MUTANTS = [
     ("privacy patterns not used", "    pats.update(PRIVACY_PATTERNS)\n", "\n"),
@@ -370,37 +390,169 @@ MUTANTS = [
 ]
 
 
-def main():
+def git(*args):
+    return subprocess.run(["git", "-C", REPO] + list(args), capture_output=True, text=True)
+
+
+def latest_tag():
+    r = git("describe", "--tags", "--abbrev=0", "--match", "v*")
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def changed_lines(ref, path):
+    """Lines of path (as it is now) added or changed since ref; a deletion marks the lines on both
+    sides of it. None if git cannot tell."""
+    r = git("-c", "diff.noprefix=false", "diff", "-U0", "--no-color", "--no-ext-diff", ref, "--", path)
+    if r.returncode != 0:
+        return None
+    lines = set()
+    for m in re.finditer(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", r.stdout, re.M):
+        start, n = int(m.group(1)), int(m.group(2) or 1)
+        lines.update(range(start, start + n) if n else (start, start + 1))
+    return lines
+
+
+def mutants_at(ref):
+    """This file's MUTANTS list as it was at ref; an empty list if it did not exist or cannot be read."""
+    r = git("show", "%s:tests/guard-mutants.py" % ref)
+    if r.returncode != 0:
+        return []
+    for node in ast.parse(r.stdout).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "MUTANTS":
+            try:
+                return ast.literal_eval(node.value)
+            except ValueError:
+                return []
+    return []
+
+
+def on_lines(src, old, lines):
+    if src.count(old) != 1:
+        return True  # kept, so the run reports that it does not apply
+    first = src.count("\n", 0, src.index(old)) + 1
+    return any(i in lines for i in range(first, first + old.count("\n") + 1))
+
+
+def pick_changed(ref, src):
+    """The mutants a change since ref can affect, or None if git cannot tell."""
+    guard_lines = changed_lines(ref, os.path.relpath(os.path.abspath(GUARD), REPO))
+    # the self-test, and the files it runs through the copy's links (tracker.py, bin/, plugin.json):
+    # a change there can change a case's result, so any mutant may now survive
+    others = [changed_lines(ref, p) for p in (os.path.relpath(SELFTEST, REPO), "plugin/scripts/tracker.py",
+                                               "plugin/bin", "plugin/.claude-plugin/plugin.json")]
+    if guard_lines is None or None in others:
+        return None
+    if any(others):
+        return list(MUTANTS)
+    before = {tuple(m) for m in mutants_at(ref)}
+    return [m for m in MUTANTS if tuple(m) not in before or on_lines(src, m[1], guard_lines)]
+
+
+def run_one(tmp, i, label, old, new, src):
+    """One mutant: a copy of the guard with one change, the self-test against it from a scratch folder.
+    old None: the control, the unchanged guard in the same setup."""
+    if old is not None and src.count(old) != 1:
+        return label, None, "the change does not apply (found %d times)" % src.count(old)
+    d = os.path.join(tmp, "m%d" % i)
+    os.makedirs(os.path.join(d, "scripts"))
+    # the plugin's bin/ beside the copy, as in the plugin: the unattended cases need its devproc-unattended
+    os.symlink(os.path.join(os.path.dirname(GUARD), "..", "bin"), os.path.join(d, "bin"))
+    # its .claude-plugin/plugin.json too: the session-start case "version is plugin.json's" (item 37) reads it
+    os.symlink(os.path.join(os.path.dirname(GUARD), "..", ".claude-plugin"), os.path.join(d, ".claude-plugin"))
+    # and tracker.py beside it: the Post click cases (item 35) run devproc's own tracker.py next to the guard
+    os.symlink(os.path.join(os.path.dirname(os.path.abspath(GUARD)), "tracker.py"),
+               os.path.join(d, "scripts", "tracker.py"))
+    g = os.path.join(d, "scripts", "guard.py")
+    with open(g, "w") as f:
+        f.write(src if old is None else src.replace(old, new))
+    cwd = os.path.join(d, "cwd")  # never the caller's folder: it may be a live devproc folder (M-10)
+    os.makedirs(cwd)
+    env = dict(os.environ, SELFTEST_FAIL_FAST="1")
+    r = subprocess.run([sys.executable, "-I", SELFTEST, g], capture_output=True, text=True, timeout=600,
+                       cwd=cwd, env=env, stdin=subprocess.DEVNULL)
+    first = next((l for l in r.stdout.splitlines() if l.startswith("BAD  ")), None)
+    last = (r.stdout.strip().splitlines() or ["no output"])[-1]
+    if r.returncode == 1 and first is None:  # exit 1 with no red case: a crash, not a catch (M-02)
+        err = (r.stderr.strip().splitlines() or ["no stderr"])[-1]
+        return label, "crashed", "selftest exit 1 with no red case (%s)" % err
+    return label, r.returncode, "%s" % (first or last)
+
+
+def run_safe(*args):
+    """run_one; an error or a timeout is that mutant's result, never a lost run."""
+    try:
+        return run_one(*args)
+    except subprocess.TimeoutExpired:
+        return args[2], "hung", "the self-test did not end within 600 s"
+    except Exception as e:  # noqa: BLE001 - reported as this mutant's result
+        return args[2], "error", "%s: %s" % (type(e).__name__, e)
+
+
+def main(argv):
+    jobs, ref = os.cpu_count() or 2, None
+    it = iter(argv)
+    for a in it:
+        if a == "-j":
+            j = next(it, "")
+            jobs = int(j) if j.isdigit() else 0
+        elif a == "--changed":
+            ref = ""
+        elif a.startswith("--changed="):
+            ref = a.split("=", 1)[1]
+            if ref.startswith("-"):  # git would read it as an option
+                print(USAGE)
+                return 2
+        else:
+            print(USAGE)
+            return 2
+    if jobs < 1:
+        print(USAGE)
+        return 2
     src = open(GUARD).read()
+    picked = list(MUTANTS)
+    if ref is not None:
+        ref = ref or latest_tag()
+        picked = pick_changed(ref, src) if ref else None
+        if picked is None:
+            print("--changed: git cannot diff against %s (name a ref: --changed=REF)" % (ref or "a v* tag"))
+            return 2
+        print("--changed since %s: %d of %d mutant(s)" % (ref, len(picked), len(MUTANTS)), flush=True)
+    if not picked:
+        return 0
+    index = {tuple(m): i for i, m in enumerate(MUTANTS, 1)}
     tmp = tempfile.mkdtemp(prefix="devproc-guard-mutants-")
     survived, broken = [], []
+    t0 = time.time()
     try:
-        for i, (label, old, new) in enumerate(MUTANTS, 1):
-            if src.count(old) != 1:
-                broken.append(label)
-                print("BAD  %-40s the change does not apply (found %d times)" % (label, src.count(old)))
-                continue
-            d = os.path.join(tmp, "m%d" % i)
-            os.makedirs(os.path.join(d, "scripts"))
-            # the plugin's bin/ beside the copy, as in the plugin: the unattended cases need its devproc-unattended
-            os.symlink(os.path.join(os.path.dirname(GUARD), "..", "bin"), os.path.join(d, "bin"))
-            # and tracker.py beside it: the Post click cases (item 35) run devproc's own tracker.py next to the guard
-            os.symlink(os.path.join(os.path.dirname(os.path.abspath(GUARD)), "tracker.py"),
-                       os.path.join(d, "scripts", "tracker.py"))
-            g = os.path.join(d, "scripts", "guard.py")
-            with open(g, "w") as f:
-                f.write(src.replace(old, new))
-            r = subprocess.run([sys.executable, "-I", SELFTEST, g], capture_output=True, text=True, timeout=600)
-            last = (r.stdout.strip().splitlines() or ["no output"])[-1]
-            ok = r.returncode == 1
-            if not ok:
-                survived.append(label)
-            print("%s  %-40s selftest exit %d (%s)" % ("ok " if ok else "BAD", label, r.returncode, last))
+        # control: the unchanged guard in the same setup must pass, or a red case comes from the setup
+        # (a file missing beside the copy) and every mutant would look caught (item 34, A-022)
+        _, rc, line = run_safe(tmp, 0, "control", None, None, src)
+        print("%s  %-40s selftest exit %s (%s)" % ("ok " if rc == 0 else "BAD", "control: unchanged guard", rc,
+                                                   line[:160]), flush=True)
+        if rc != 0:
+            print("guard mutants: not run, the unchanged guard fails the self-test in this setup")
+            return 1
+        pool = concurrent.futures.ThreadPoolExecutor(jobs)
+        try:
+            futs = [pool.submit(run_safe, tmp, index[tuple(m)], m[0], m[1], m[2], src) for m in picked]
+            for fut in futs:  # in list order, as each finishes
+                label, rc, line = fut.result()
+                if not isinstance(rc, int):  # does not apply, crashed, hung, error: not a catch
+                    broken.append(label)
+                    print("BAD  %-40s %s: %s" % (label, rc or "broken", line[:160]), flush=True)
+                    continue
+                ok = rc == 1
+                if not ok:
+                    survived.append(label)
+                print("%s  %-40s selftest exit %d (%s)" % ("ok " if ok else "BAD", label, rc, line[:160]), flush=True)
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)  # Ctrl-C: queued mutants are not started
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print("guard mutants: %d/%d caught" % (len(MUTANTS) - len(survived) - len(broken), len(MUTANTS)))
+    print("guard mutants: %d/%d caught (%d at a time, %.0f s)" % (
+        len(picked) - len(survived) - len(broken), len(picked), jobs, time.time() - t0))
     return 1 if survived or broken else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
