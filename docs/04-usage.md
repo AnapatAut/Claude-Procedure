@@ -6,5 +6,5 @@ The usage guide ships with the plugin, so every installed folder has the version
 
 It covers each slash command (who runs it, exact arguments, an example such as
 `/devproc:start gate0-inputs Light 9`, what it does), the `devproc` command, the choice prompts devproc reads
-(Mode, Push), the feedback log (how to turn it on, when entries are written, that nothing is sent), and what to do
+(Mode, Mandate, Push, commit + push, Post), the feedback log (how to turn it on, when entries are written, that nothing is sent), and what to do
 after an install or upgrade. `tests/usage-test.py` checks it names every skill and every `devproc` subcommand.

@@ -7,7 +7,9 @@ usage: tracker.py [--root DIR] COMMAND ...
   ref ID...              the items as tasks and posts name them: refFormat per id, joined by ", "
   subject ID...          the text a commit subject carries: commitSubject with {ref}
   read ID                run readCommand for one id (read-only lookup set up by the owner)
-  post ID FILE           privacy-scan FILE, then run postCommand (only on the owner's go)
+  post ID FILE [--sha256 HEX]
+                         privacy-scan FILE, then run postCommand (only on the owner's go); with --sha256, post
+                         only if FILE's sha256 is HEX (the file the owner's Post click named)
   verify TASK_MD [BASE]  the Ticket: line parses; with BASE (an ancestor of HEAD), every commit subject on
                          HEAD's first-parent line since BASE names one of the task's items as a whole word
 IDs may be given as "3,4" or "3 4". Every id must fully match idPattern and must not start with "-".
@@ -16,6 +18,7 @@ Exit 0 ok; 1 a finding (bad id, scan hit, missing ref, the command failed); 2 co
 unreadable config, bad usage); 3 not set up (no tracker block, kind "", or no such command).
 DIR defaults to the current directory (its .claude/devproc/config.json).
 """
+import hashlib
 import json
 import os
 import re
@@ -274,8 +277,13 @@ def main(argv):
                 raise NotSet("no readCommand in the tracker block")
             return run(fill(t["readCommand"], id=ids[0]))
         if cmd == "post":
+            want = None  # --sha256 HEX: the file must still be what the owner's Post click named (item 35)
+            if len(args) == 4 and args[2] == "--sha256":
+                if not re.fullmatch(r"[0-9a-f]{64}", args[3]):
+                    raise Bad("--sha256 takes 64 lowercase hex digits")
+                want, args = args[3], args[:2]
             if len(args) != 2:
-                raise Bad("post takes one id and a file")
+                raise Bad("post takes one id and a file (and optionally --sha256 HEX)")
             ids = ids_of(t, args[:1])
             if len(ids) != 1:
                 raise Bad("post takes one id")
@@ -290,6 +298,13 @@ def main(argv):
             try:
                 copy = os.path.join(tmp, os.path.basename(f))
                 shutil.copyfile(f, copy)
+                if want is not None:
+                    with open(copy, "rb") as fh:
+                        got = hashlib.sha256(fh.read()).hexdigest()
+                    if got != want:
+                        say("not posted: the file's sha256 is %s, not %s: it changed since the owner's go"
+                            % (got[:12], want[:12]))
+                        return 1
                 s = subprocess.run([sys.executable, "-I", guard, "--scan-text", copy], timeout=TIMEOUT)
                 if s.returncode == 1:
                     say("not posted: the privacy scan found the hits above; fix the file first")

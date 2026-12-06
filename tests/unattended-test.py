@@ -69,8 +69,9 @@ MUTANTS = [
     ("Mode line not set", '    set_mode_line(root, task, "%s  (set by the owner\'s Mode answer at %s)" % (mode, now()))\n',
      "    pass\n"),
     ("two Mode answers accepted", "    elif len(picked) != 1 or len(given) != 1:", "    elif not picked:"),
-    ("Recommended mark not stripped", 're.sub(r"\\s*\\(Recommended\\)\\s*$", "", answer.strip())', "answer.strip()"),
-    ("a typed Mode answer said nothing", "    if not given:\n        note = None", "    if not picked:\n        note = None"),
+    ("Recommended mark not stripped", 'return LABELS.get(re.sub(r"\\s*\\(Recommended\\)\\s*$", "", answer.strip()))',
+     "return LABELS.get(answer.strip())"),
+    ("a typed Mode answer said nothing", "    if not given:\n        note = (", "    if not picked:\n        note = ("),
     ("pause takes another task's switch", '        if m is not None and m.get("task") == task:', "        if m is not None:"),
     ("gate lines not written", '            f.write("- %s %s\\n" % (now(), text))', "            pass"),
     ("a write failure lost silently", "        except OSError as e:  # a switch file could not be written",
@@ -96,7 +97,47 @@ MUTANTS = [
     ("push pass without an open task", "    task = open_task(root)\n    lines = PUSH_LINE", '    task = "t"\n    lines = PUSH_LINE'),
     ("push to an unknown remote", '    if not urls:\n        raise Refused("there is no remote', '    if False:\n        raise Refused("there is no remote'),
     ("push gate line not written", '    gate_line(root, task, "push: ', '    (root, task, "push: '),
-    ("push pass never expires", '"expires": int(time.time()) + PASS_SECONDS', '"expires": int(time.time()) + 10 ** 6'),
+    ("push pass never expires", '"at": now(), "expires": int(time.time()) + PASS_SECONDS,\n',
+     '"at": now(), "expires": int(time.time()) + 10 ** 6,\n'),
+    # item 35 (D-02): Mode + Mandate in one prompt
+    ("mandate header not checked", 'if isinstance(q, dict) and q.get("header") == MANDATE_HEADER]',
+     'if isinstance(q, dict) and q.get("header") in (MANDATE_HEADER, HEADER)]'),
+    ("mandate not written before the switch", '            if mandates and picked[0] != "step-gated":  # the mandate first',
+     '            if False:  # the mandate first'),
+    ("mandate written for step-gated", '            if mandates and picked[0] != "step-gated":  # the mandate first',
+     '            if mandates:  # the mandate first'),
+    ("mandate lines not folded", '    t = " ".join(re.sub(r"\\s*\\(Recommended\\)\\s*$", "", answer.strip()).split())[:500]',
+     '    t = re.sub(r"\\s*\\(Recommended\\)\\s*$", "", answer.strip())[:500]'),
+    ("mandate keeps the Recommended mark", '    t = " ".join(re.sub(r"\\s*\\(Recommended\\)\\s*$", "", answer.strip()).split())[:500]',
+     '    t = " ".join(answer.strip().split())[:500]'),
+    ("empty mandate accepted", " or mandate_text(mandates[0]) is None):", "):"),
+    ("two Mandate answers accepted", "(len(mandates) != 1 or mandate_text", "(False or mandate_text"),
+    ("a Mandate answer alone said nothing", 'recorded." if mandates else None)', 'recorded." if False else None)'),
+    ("old Range not in the gate line", '"; was: %s" % old if old else ""', '""'),
+    ("Range line not replaced in place", "    if old:\n        s = RANGE_SUB.sub", "    if False:\n        s = RANGE_SUB.sub"),
+    ("mandate gate line not written", '                gate_line(root, task, "mandate: ', '                (root, task, "mandate: '),
+    ("a refused switch keeps the new Range", "                if old is not None:\n                    set_range(root, task, old)",
+     "                if False:\n                    set_range(root, task, old)"),
+    ("mandate gate line before the switch", "            if old is not None:\n                gate_line(root, task, \"mandate: ",
+     "            if True:\n                gate_line(root, task, \"mandate: "),
+    # item 35: the Post click pass
+    ("post header not checked", 'if isinstance(q, dict) and q.get("header") == POST_HEADER]', "if isinstance(q, dict)]"),
+    ("post label not checked", 're.sub(r"\\s*\\(Recommended\\)\\s*$", "", a.strip()) == POST_LABEL]', "a]"),
+    ("two Post questions accepted", "    if len(posts) != 1 or len(picked) != 1:", "    if not picked:"),
+    ("another Post answer keeps the pass", "        gone = remove(root, POSTPASS)", "        gone = False"),
+    ("post pass without an open task", "    task = open_task(root)\n    lines = POST_LINE", '    task = "t"\n    lines = POST_LINE'),
+    ("post config not pinned", '"config": file_sha256(config)', '"config": None'),
+    ("post pass never expires", '"expires": int(time.time()) + PASS_SECONDS, "question": hashlib.sha256(question.encode()).hexdigest()}\n    path = os.path.join(root, POSTPASS)',
+     '"expires": int(time.time()) + 10 ** 6, "question": hashlib.sha256(question.encode()).hexdigest()}\n    path = os.path.join(root, POSTPASS)'),
+    ("post gate line not written", '    gate_line(root, task, "post: ', '    (root, task, "post: '),
+    ("post note not given", "             + ([post_note(root, posts)] if posts else []))", "             + [])"),
+    # item 35: commit + push in one click
+    ("commit+push line not read", "    nexts = COMMIT_PUSH_LINE.findall(question)", "    nexts = []"),
+    ("commit+push: two lines accepted", "    if len(lines) + len(nexts) != 1:", "    if not lines and not nexts:"),
+    ("commit+push: parent not checked", '        if git(cwd, "rev-parse", "--verify", "-q", full) != parent:', "        if False:"),
+    ("commit+push: staged tree not checked", '        if git(cwd, "write-tree") != tree:', "        if False:"),
+    ("commit+push: checkout not checked", ' or git(cwd, "symbolic-ref", "--quiet", "HEAD") != full:', ":"),
+    ("commit+push: next not recorded", '    if nxt:\n        p["next"] = nxt', '    if False:\n        p["next"] = nxt'),
 ]
 
 
@@ -596,6 +637,177 @@ def cases(script):
         check("a URL's user:token is not printed", rc == 0 and mandate(d, "PUSHPASS") is not None
               and "goes to https://example.invalid/r.git" in out and "t0ken" not in out
               and "t0ken" not in decisions_md(d), out)
+        # item 35 (D-02): Mode + Mandate in one prompt; the owner's Mandate answer becomes the Range, then the switch
+        def mm_ev(d, mode="Autonomous (devproc)", mandates=("Units 1-5 to commit ask (Recommended)",),
+                  with_mode=True):
+            qs, ans = [], {}
+            if with_mode:
+                qs.append({"question": "Which mode?", "header": "Mode", "options": []})
+                ans["Which mode?"] = mode
+            for i, m in enumerate(mandates):
+                q = "Mandate %d?" % i
+                qs.append({"question": q, "header": "Mandate", "options": []})
+                ans[q] = m
+            return json.dumps({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": d,
+                               "tool_input": {"questions": qs}, "tool_response": {"questions": qs, "answers": ans}})
+        template = ("# Task: t\n- Profile: Standard\n- Mode: step-gated  (x)\n- Status: open\n\n## Mandate (autonomous "
+                    "and unattended runs only)\n- Range:\n- Retry budget: 2 fix attempts per red check\n")
+        d = project(root, "mm1")
+        task_md(d, template)
+        rc, out = run(script, ["--hook"], d, mm_ev(d))
+        t = task_md(d)
+        check("35 Mode + Mandate: one click switches autonomous on", rc == 0 and mandate(d, "AUTONOMOUS") is not None
+              and "autonomous mode is on" in out and "- Mode: autonomous" in t, out)
+        check("35 the Mandate answer is the Range, in place, Recommended dropped",
+              "- Range: Units 1-5 to commit ask  (the owner's Mandate answer at " in t and t.count("Range") == 1
+              and "(Recommended)" not in t and "- Retry budget: 2" in t, t)
+        check("35 a gate line names the Mandate answer", 'mandate: "Units 1-5 to commit ask" (the owner\'s Mandate '
+              "answer, recorded by the hook)" in decisions_md(d), decisions_md(d)[-300:])
+        d = project(root, "mm2")
+        rc, out = run(script, ["--hook"], d, mm_ev(d, mandates=("units 2-3",)))
+        t = task_md(d)
+        check("35 no Range line: a Mandate section is added, switch on", rc == 0 and mandate(d, "AUTONOMOUS") is not None
+              and "## Mandate" in t and "- Range: units 2-3  (the owner's" in t, t)
+        d = project(root, "mm3")
+        task_md(d, template)
+        rc, out = run(script, ["--hook"], d, mm_ev(d, mode="Step-gated (devproc)"))
+        check("35 step-gated: the Mandate answer is not written", rc == 0 and mandate(d, "AUTONOMOUS") is None
+              and "- Range:\n" in task_md(d) and "step-gated" in out, out)
+        d = project(root, "mm4")
+        task_md(d, template)
+        rc, out = run(script, ["--hook"], d, mm_ev(d, with_mode=False))
+        check("35 a Mandate answer without the Mode question: nothing recorded, said", rc == 0
+              and "- Range:\n" in task_md(d) and mandate(d, "AUTONOMOUS") is None
+              and "counts only with the Mode question" in out, out)
+        d = project(root, "mm5")
+        task_md(d, template)
+        rc, out = run(script, ["--hook"], d, mm_ev(d, mandates=("  ",)))
+        check("35 an empty Mandate answer: no switch, said", rc == 0 and mandate(d, "AUTONOMOUS") is None
+              and "- Range:\n" in task_md(d) and "exactly one answered Mandate" in out, out)
+        d = project(root, "mm6")
+        task_md(d, template)
+        rc, out = run(script, ["--hook"], d, mm_ev(d, mandates=("units 1-2", "units 1-9")))
+        check("35 two Mandate questions: no switch, said", rc == 0 and mandate(d, "AUTONOMOUS") is None
+              and "- Range:\n" in task_md(d) and "exactly one answered Mandate" in out, out)
+        d = project(root, "mm7")
+        task_md(d, template.replace("- Range:\n", "- Range: units 3-5\n"))
+        rc, out = run(script, ["--hook"], d, mm_ev(d, mandates=("units 1-2",)))
+        check("35 a new Mandate answer replaces the Range; the gate line keeps the old one", rc == 0
+              and "- Range: units 1-2  (the owner's" in task_md(d) and "units 3-5" not in task_md(d)
+              and "was: units 3-5" in decisions_md(d), task_md(d) + decisions_md(d)[-300:])
+        d = project(root, "mm8")
+        task_md(d, template)
+        rc, out = run(script, ["--hook"], d, mm_ev(d, mandates=("units 1\n- Status: closed\n## X",)))
+        t = task_md(d)
+        check("35 a multi-line Mandate answer is folded to one line", rc == 0 and "- Status: open" in t
+              and "\n- Status: closed" not in t and "- Range: units 1 - Status: closed ## X  (the owner's" in t, t)
+        d = project(root, "mm9")
+        task_md(d, template)
+        rc, out = run(script, ["--hook"], d, mm_ev(d, mode="autonomous please"))
+        check("35 a typed Mode answer: the Mandate answer is not written", rc == 0 and "- Range:\n" in task_md(d)
+              and mandate(d, "AUTONOMOUS") is None and "mode is unchanged" in out, out)
+        d = project(root, "mm10")
+        task_md(d, template)
+        rc, out = run(script, ["--hook"], d, mm_ev(d, mode=LABEL))
+        check("35 unattended + Mandate: Range written, unattended on", rc == 0 and mandate(d) is not None
+              and "- Range: Units 1-5 to commit ask  (the owner's" in task_md(d), out)
+        d = project(root, "mm11", origin=False)  # unattended needs one origin push URL: the switch is refused
+        task_md(d, template)
+        rc, out = run(script, ["--hook"], d, mm_ev(d, mode=LABEL))
+        check("35 a refused switch leaves the Range as it was, no mandate gate line", rc == 0 and mandate(d) is None
+              and "- Range:\n" in task_md(d) and "could not switch" in out and "mandate:" not in decisions_md(d),
+              task_md(d) + out)
+        # item 35: the owner's Post click writes a one-time pass for exactly the post its line names
+        sha_ = "ab" * 32
+
+        def post_ev(d, line, picked="Post (devproc)", n=1):
+            qs, ans = [], {}
+            for i in range(n):
+                q = {"question": "Post the close note? %d\n%s" % (i, line), "header": "Post", "options": []}
+                qs.append(q)
+                ans[q["question"]] = picked
+            return json.dumps({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": d,
+                               "tool_input": {"questions": qs}, "tool_response": {"questions": qs, "answers": ans}})
+        d = project(root, "po1")
+        cfg = __import__("hashlib").sha256(open(os.path.join(d, ".claude", "devproc", "config.json"), "rb").read()).hexdigest()
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_))
+        p = mandate(d, "POSTPASS")
+        check("35 post click -> pass for that item and sha, config pinned", rc == 0 and p is not None
+              and p.get("id") == "32" and p.get("sha256") == sha_ and p.get("config") == cfg
+              and p.get("task") == "2026-12-04-item-9-x" and "post pass recorded for 32" in out
+              and "post 32 FILE --sha256 " + sha_ in out, out)
+        check("35 post pass: 10 minutes", p is not None and 590 <= p.get("expires", 0) - __import__("time").time() <= 600,
+              str(p))
+        check("35 post click -> gate line", 'post: "Post (devproc)" for 32, file sha256 %s' % sha_[:12]
+              in decisions_md(d), decisions_md(d)[-300:])
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_, picked="Not yet"))
+        check("35 a later Not yet removes the post pass, said", rc == 0 and mandate(d, "POSTPASS") is None
+              and "earlier one was removed" in out, out)
+        d = project(root, "po2")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "post it"))
+        check("35 no devproc post line -> no pass, said", rc == 0 and mandate(d, "POSTPASS") is None
+              and "exactly one line" in out, out)
+        d = project(root, "po3")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_, n=2))
+        check("35 two Post questions -> no pass", rc == 0 and mandate(d, "POSTPASS") is None, out)
+        d = project(root, "po4", status="closed 2026-12-05T10:00:00+07:00 at abc")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_))
+        check("35 no open task -> no post pass, said", rc == 0 and mandate(d, "POSTPASS") is None
+              and "not open" in out, out)
+        d = project(root, "po5")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_, picked="yes post it"))
+        check("35 a typed Post answer -> no pass, said", rc == 0 and mandate(d, "POSTPASS") is None
+              and "so no post pass was recorded" in out, out)
+        d = project(root, "po6")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_,
+                                                     picked="Post (devproc) (Recommended)"))
+        check("35 the Post label marked (Recommended) counts", rc == 0 and mandate(d, "POSTPASS") is not None, out)
+        d = project(root, "po7")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_).replace(
+            '"header": "Post"', '"header": "Push"'))
+        check("35 a Post label under another header -> no post pass", mandate(d, "POSTPASS") is None, out)
+        # item 35: commit + push in one Push click; the line names the staged tree and the branch's commit now
+        def staged(d, name="new.txt"):
+            with open(os.path.join(d, name), "w") as fh:
+                fh.write("new\n")
+            sh("git", "add", name, cwd=d)
+            return subprocess.run(["git", "write-tree"], cwd=d, capture_output=True, text=True, env=ENV).stdout.strip()
+        d = started(root, "cp1")
+        tree = staged(d)
+        line = "devproc commit+push: origin %s tree=%s parent=%s" % (br, tree, rev(d, br))
+        rc, out = run(script, ["--hook"], d, push_ev(d, line))
+        p = mandate(d, "PUSHPASS")
+        check("35 commit+push click -> pass with the tree and parent", rc == 0 and p is not None
+              and p.get("next") == {"ref": "refs/heads/" + br, "tree": tree, "parent": rev(d, br)}
+              and p.get("refs") == {} and "commit + push pass recorded" in out and "git push origin %s" % br in out, out)
+        check("35 commit+push click -> gate line", "commit+push: \"Push (devproc)\" for one commit of tree %s" % tree[:12]
+              in decisions_md(d), decisions_md(d)[-300:])
+        d = started(root, "cp2")
+        tree = staged(d)
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s"
+                                                     % (br, tree, "0" * 40)))
+        check("35 commit+push: a parent that is not the branch's commit -> no pass", rc == 0
+              and mandate(d, "PUSHPASS") is None and "is not at" in out, out)
+        d = started(root, "cp3")
+        tree = staged(d)
+        staged(d, "more.txt")
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s"
+                                                     % (br, tree, rev(d, br))))
+        check("35 commit+push: more staged after the question -> no pass", rc == 0
+              and mandate(d, "PUSHPASS") is None and "staged files are not the tree" in out, out)
+        d = started(root, "cp4")
+        tree = staged(d)
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin main tree=%s parent=%s"
+                                                     % (tree, rev(d, "main"))))
+        check("35 commit+push: a branch not checked out -> no pass", rc == 0 and mandate(d, "PUSHPASS") is None
+              and "not the branch checked out" in out, out)
+        d = started(root, "cp5")
+        tree = staged(d)
+        both = "devproc commit+push: origin %s tree=%s parent=%s\ndevproc push: origin %s=%s" % (
+            br, tree, rev(d, br), br, rev(d, br))
+        rc, out = run(script, ["--hook"], d, push_ev(d, both))
+        check("35 commit+push and push lines together -> no pass", rc == 0 and mandate(d, "PUSHPASS") is None
+              and "exactly one line" in out, out)
     finally:
         shutil.rmtree(root)
     print("unattended-test: %d/%d passed" % (sum(results), len(results)))

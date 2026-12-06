@@ -15,7 +15,9 @@ the task branch and open its PR.
 
 Modes are switched only by the owner's answer to a choice prompt whose header is "Mode" (/devproc:start,
 /devproc:mode): "Step-gated (devproc)", "Autonomous (devproc)" or "Unattended (devproc)". This hook reads the
-answer Claude Code recorded, which the agent cannot set. Autonomous needs TASK.md's mandate Range filled in.
+answer Claude Code recorded, which the agent cannot set. Autonomous needs TASK.md's mandate Range filled in: a
+question with the header "Mandate" in the same choice prompt (item 35) gives it; for autonomous or unattended the
+hook writes the owner's Mandate answer to the Range line first, then switches. Step-gated ignores it.
 
 The owner's go for a push can be the only ask (item 25): a choice prompt with the header "Push" whose question
 carries the line `devproc push: <remote> <ref>=<sha> ...` (each sha as `git rev-parse <ref>` prints it). When the
@@ -66,8 +68,22 @@ PASS_SECONDS = 600
 # the one line a Push question carries: devproc push: <remote> <ref>=<sha> [<ref>=<sha> ...]
 PUSH_LINE = re.compile(r"(?m)^[ \t>*`-]*devproc push:[ \t]+([A-Za-z0-9_][A-Za-z0-9._-]*)"
                        r"((?:[ \t]+[A-Za-z0-9_][A-Za-z0-9._/-]*=[0-9a-f]{40})+)[ \t`]*$")
+# commit + push in one click (item 35): the commit is not made yet; the line names its tree (git write-tree of the
+# staged files) and its parent (the branch's commit now)
+COMMIT_PUSH_LINE = re.compile(r"(?m)^[ \t>*`-]*devproc commit\+push:[ \t]+([A-Za-z0-9_][A-Za-z0-9._-]*)[ \t]+"
+                              r"([A-Za-z0-9_][A-Za-z0-9._/-]*)[ \t]+tree=([0-9a-f]{40})[ \t]+parent=([0-9a-f]{40})"
+                              r"[ \t`]*$")
+# the Post click (item 35): one tracker post the owner approved in a choice prompt, let through once by the guard
+POST_HEADER = "Post"
+POST_LABEL = "Post (devproc)"
+POSTPASS = os.path.join(".claude", "devproc", "POSTPASS")
+# the one line a Post question carries: devproc post: <id> sha256=<the file's sha256>
+POST_LINE = re.compile(r"(?m)^[ \t>*`-]*devproc post:[ \t]+([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]+sha256=([0-9a-f]{64})[ \t`]*$")
 MODE_LINE = re.compile(r"(?m)^([ \t]*[-*][ \t]*\**Mode\**[ \t]*:\**[ \t]*)[^\n]*$")
 RANGE_LINE = re.compile(r"(?m)^[ \t]*[-*][ \t]*\**Range\**[ \t]*:\**[ \t]*(\S[^\n]*)?$")
+RANGE_SUB = re.compile(r"(?m)^([ \t]*[-*][ \t]*\**Range\**[ \t]*:\**[ \t]*)[^\n]*$")
+# the mandate asked in the same choice prompt as the Mode question (item 35, D-02): one click switches it on
+MANDATE_HEADER = "Mandate"
 # branches a mandate never names: default, deploy and release branches (the guard has the same list)
 DEFAULT_BRANCHES = ("main", "master", "develop", "dev", "trunk", "gh-pages", "prod", "production", "staging",
                     "release")
@@ -370,6 +386,35 @@ def range_set(root, task):
     return bool(m and m.group(1) and m.group(1).strip())
 
 
+def set_range(root, task, text):
+    """Set the mandate's `- Range:` line in TASK.md to the owner's Mandate answer (added under the Mandate heading,
+    or as a new Mandate section, when missing). Returns the old value ("" when none); raises OSError."""
+    path = task_file(root, task)
+    with open(path, encoding="utf-8") as f:
+        s = f.read()
+    old = RANGE_LINE.search(s)
+    if old:
+        s = RANGE_SUB.sub(lambda m: m.group(1).rstrip(" \t") + (" " + text if text else ""), s, count=1)
+    elif re.search(r"(?m)^##[ \t]+Mandate[^\n]*\n", s):
+        s = re.sub(r"(?m)^(##[ \t]+Mandate[^\n]*\n)", lambda m: m.group(1) + "- Range: " + text + "\n", s, count=1)
+    else:
+        s = s.rstrip("\n") + "\n\n## Mandate (autonomous and unattended runs only)\n- Range: " + text + "\n"
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(s)
+    os.replace(tmp, path)
+    return (old.group(1) or "").strip() if old else ""
+
+
+def mandate_text(answer):
+    """The owner's Mandate answer as one line for TASK.md: " (Recommended)" dropped, spaces folded, at most 500
+    characters; None when it is empty or not text."""
+    if not isinstance(answer, str):
+        return None
+    t = " ".join(re.sub(r"\s*\(Recommended\)\s*$", "", answer.strip()).split())[:500]
+    return t or None
+
+
 def now():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -388,8 +433,8 @@ def set_mode(root, mode, cwd, by):
     Raises Refused."""
     task = open_task(root)
     if mode == "autonomous" and not range_set(root, task):
-        raise Refused("TASK.md's mandate has no Range yet: write the mandate (range, retry budget, extra stops) from "
-                      "the owner's words, then ask the Mode question again")
+        raise Refused("TASK.md's mandate has no Range yet: ask the Mode question again together with a Mandate "
+                      "question (header Mandate) in the same prompt; the owner's Mandate answer becomes the Range")
     if mode == "unattended":
         m = switch_on(root, by, cwd)
         remove(root, AUTONOMOUS)
@@ -474,10 +519,24 @@ def push_pass(root, cwd, question):
     the note for the agent. Raises Refused."""
     task = open_task(root)
     lines = PUSH_LINE.findall(question)
-    if len(lines) != 1:
-        raise Refused("the Push question must carry exactly one line `devproc push: <remote> <ref>=<sha> ...`")
+    nexts = COMMIT_PUSH_LINE.findall(question)
+    if len(lines) + len(nexts) != 1:
+        raise Refused("the Push question must carry exactly one line `devproc push: <remote> <ref>=<sha> ...` or "
+                      "`devproc commit+push: <remote> <branch> tree=<sha> parent=<sha>`")
+    nxt = None
+    if nexts:  # item 35: the commit not made yet; its tree (the staged files) and its parent (the branch now)
+        remote, branch, tree, parent = nexts[0]
+        full = full_ref(cwd, branch)
+        if full != "refs/heads/" + branch or git(cwd, "symbolic-ref", "--quiet", "HEAD") != full:
+            raise Refused("%s is not the branch checked out here" % branch)
+        if git(cwd, "rev-parse", "--verify", "-q", full) != parent:
+            raise Refused("%s is not at %s now" % (branch, parent[:12]))
+        if git(cwd, "write-tree") != tree:
+            raise Refused("the staged files are not the tree %s the question names" % tree[:12])
+        nxt = {"ref": full, "tree": tree, "parent": parent}
+        lines = [(remote, "")]
     remote, rest = lines[0]
-    refs, names = {}, []
+    refs, names = {}, ([nexts[0][1]] if nexts else [])
     for item in rest.split():
         name, sha = item.split("=")
         full = full_ref(cwd, name)
@@ -510,6 +569,8 @@ def push_pass(root, cwd, question):
     p = {"task": task, "repo": os.path.realpath(common), "remote": remote, "pushurls": urls.splitlines(),
          "refs": refs, "fingerprint": fingerprint(cwd), "at": now(), "expires": int(time.time()) + PASS_SECONDS,
          "question": hashlib.sha256(question.encode()).hexdigest()}
+    if nxt:
+        p["next"] = nxt
     path = os.path.join(root, PUSHPASS)
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(p, f, indent=2)
@@ -518,6 +579,15 @@ def push_pass(root, cwd, question):
     cmd = "git push %s %s" % (remote, " ".join(names))
     # printed without a user:token@ part (review round 3): DECISIONS.md and the note must not carry credentials
     to = ", ".join(re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@", r"\1", u) for u in urls.splitlines())
+    if nxt:
+        gate_line(root, task, "commit+push: \"%s\" for one commit of tree %s on %s, then `%s` to %s (the owner's "
+                  "Push answer, recorded by the hook; one push, %d minutes)"
+                  % (PUSH_LABEL, nxt["tree"][:12], nxt["parent"][:12], cmd, to, PASS_SECONDS // 60))
+        return ("devproc: commit + push pass recorded. Commit the staged files now as one commit (git commit, "
+                "nothing else staged or amended), then run exactly `%s`, which goes to %s, as its own command within "
+                "%d minutes: the guard lets that one push through once if the pushed commit has exactly the staged "
+                "tree and the branch's commit now as its only parent (the leak scan still runs). Tell the owner "
+                "where it went." % (cmd, to, PASS_SECONDS // 60))
     gate_line(root, task, "push: \"%s\" for `%s` to %s (the owner's Push answer, recorded by the hook; one push, %d "
               "minutes)" % (PUSH_LABEL, cmd, to, PASS_SECONDS // 60))
     return ("devproc: push pass recorded for `%s`, which goes to %s. Run exactly that as its own command within %d "
@@ -549,6 +619,60 @@ def push_note(root, cwd, pushes):
         return "devproc: no push pass recorded (%s: %s). A push asks as before." % (type(e).__name__, e)
 
 
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def post_pass(root, question):
+    """Record the owner's Post click as a one-time pass for exactly the tracker post the question's line names
+    (the item id and the file's sha256); returns the note for the agent. Raises Refused."""
+    task = open_task(root)
+    lines = POST_LINE.findall(question)
+    if len(lines) != 1:
+        raise Refused("the Post question must carry exactly one line `devproc post: <id> sha256=<the file's sha256>`")
+    item, sha = lines[0]
+    config = os.path.join(root, ".claude", "devproc", "config.json")
+    p = {"task": task, "id": item, "sha256": sha, "config": file_sha256(config), "at": now(),
+         "expires": int(time.time()) + PASS_SECONDS, "question": hashlib.sha256(question.encode()).hexdigest()}
+    path = os.path.join(root, POSTPASS)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(p, f, indent=2)
+        f.write("\n")
+    os.replace(path + ".tmp", path)
+    tracker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tracker.py")
+    cmd = "python3 -I %s post %s FILE --sha256 %s" % (shlex.quote(tracker), item, sha)
+    gate_line(root, task, "post: \"%s\" for %s, file sha256 %s (the owner's Post answer, recorded by the hook; one "
+              "post, %d minutes)" % (POST_LABEL, item, sha[:12], PASS_SECONDS // 60))
+    return ("devproc: post pass recorded for %s (file sha256 %s). From the project's root, run exactly `%s` (FILE: "
+            "the file whose sha256 that is) as its own command within %d minutes: the guard lets that one post "
+            "through once, without a second ask; tracker.py still scans the text and refuses a file that changed."
+            % (item, sha[:12], cmd, PASS_SECONDS // 60))
+
+
+def post_note(root, posts):
+    """The note for the Post questions in one choice prompt. Every Post answer first removes an earlier pass; then
+    exactly one "Post (devproc)" pick gets a new pass."""
+    picked = [q for q, a in posts
+              if isinstance(a, str) and re.sub(r"\s*\(Recommended\)\s*$", "", a.strip()) == POST_LABEL]
+    try:
+        gone = remove(root, POSTPASS)
+    except OSError as e:
+        return "devproc: the earlier post pass could not be removed (%s): no post pass recorded. Tell the owner." % e
+    if len(posts) != 1 or len(picked) != 1:
+        return ("devproc: the Post answer was not \"%s\", so no post pass was recorded%s; a post asks as before."
+                % (POST_LABEL, " and the earlier one was removed" if gone else ""))
+    try:
+        return post_pass(root, picked[0].get("question") or "")
+    except Refused as e:
+        return "devproc: no post pass recorded: %s. A post asks as before." % e
+    except OSError as e:
+        return "devproc: no post pass recorded: a file could not be read or written (%s). A post asks as before." % e
+
+
 def label_mode(answer):
     """The mode a Mode answer picks: one of LABELS, also with " (Recommended)" after it; else None."""
     if not isinstance(answer, str):
@@ -570,7 +694,11 @@ def hook(raw):
     given = [answers.get(q.get("question")) for q in questions if isinstance(q, dict) and q.get("header") == HEADER]
     pushes = [(q, answers.get(q.get("question"))) for q in questions
               if isinstance(q, dict) and q.get("header") == PUSH_HEADER]
-    if not given and not pushes:  # most choice prompts: no git call at all
+    mandates = [answers.get(q.get("question")) for q in questions
+                if isinstance(q, dict) and q.get("header") == MANDATE_HEADER]
+    posts = [(q, answers.get(q.get("question"))) for q in questions
+             if isinstance(q, dict) and q.get("header") == POST_HEADER]
+    if not given and not pushes and not mandates and not posts:  # most choice prompts: no git call at all
         return 0
     picked = [label_mode(a) for a in given if label_mode(a)]
     cwd = ev.get("cwd") or os.getcwd()
@@ -578,19 +706,37 @@ def hook(raw):
     if root is None:
         return 0
     if not given:
-        note = None
+        note = ("devproc: a Mandate answer counts only with the Mode question in the same prompt: nothing was "
+                "recorded." if mandates else None)
     elif len(picked) != 1 or len(given) != 1:
         note = ("devproc: the Mode answer was not one of %s, so the mode is unchanged. Ask the Mode question again "
                 "if the owner wants another mode." % ", ".join('"%s"' % k for k in LABELS))
+    elif mandates and picked[0] != "step-gated" and (len(mandates) != 1 or mandate_text(mandates[0]) is None):
+        note = ("devproc: could not switch to %s mode: the prompt needs exactly one answered Mandate question. The "
+                "mode is unchanged." % picked[0])
     else:
+        old = None
         try:
-            note = set_mode(root, picked[0], cwd, "the owner's choice prompt")
+            if mandates and picked[0] != "step-gated":  # the mandate first, so the switch below sees the Range
+                task = open_task(root)
+                text = mandate_text(mandates[0])
+                old = set_range(root, task, "%s  (the owner's Mandate answer at %s)" % (text, now()))
+            try:
+                note = set_mode(root, picked[0], cwd, "the owner's choice prompt")
+            except Refused:  # review round 1: a refused switch leaves the Range as it was
+                if old is not None:
+                    set_range(root, task, old)
+                raise
+            if old is not None:
+                gate_line(root, task, "mandate: \"%s\" (the owner's Mandate answer, recorded by the hook%s)"
+                          % (text, "; was: %s" % old if old else ""))
         except Refused as e:
             note = "devproc: could not switch to %s mode: %s. The mode is unchanged." % (picked[0], e)
         except OSError as e:  # a switch file could not be written: say so, the owner's pick is not lost silently
             note = ("devproc: could not switch to %s mode: a file could not be written (%s). Check `devproc status`."
                     % (picked[0], e))
-    notes = ([note] if note else []) + ([push_note(root, cwd, pushes)] if pushes else [])
+    notes = (([note] if note else []) + ([push_note(root, cwd, pushes)] if pushes else [])
+             + ([post_note(root, posts)] if posts else []))
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(notes)}}))
     return 0
 

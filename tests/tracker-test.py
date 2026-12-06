@@ -7,6 +7,7 @@ Builds throwaway projects in a temp dir (a config.json, a git repo, fake read/po
 record their arguments), runs the script and compares exit codes and output. Exit 0 = every case
 matched, 1 = a mismatch, 2 = usage. Nothing outside the temp dir is touched; no network.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -88,6 +89,8 @@ def main(argv):
         note = os.path.join(tmp, "note.md")
         with open(note, "w") as f:
             f.write("verified: tests 12/12\n")
+        with open(note, "rb") as f:
+            note_sha = hashlib.sha256(f.read()).hexdigest()
         leak = os.path.join(tmp, "leak.md")
         with open(leak, "w") as f:
             f.write("done\n\n" + SESS + "\n")
@@ -179,6 +182,13 @@ def main(argv):
             ("post: scan could not run, nothing posted", P, ["post", "5", note], 2, "could NOT run", [], noread),
             ("post: missing file", P, ["post", "5", os.path.join(tmp, "nope")], 2, "not a file", []),
             ("post: no postCommand", JIRA, ["post", "AB-1", note], 3, "no postCommand", None),
+            # item 35: --sha256, the file the owner's Post click named
+            ("post --sha256 of the file posts", P, ["post", "5", note, "--sha256", note_sha], 0, "",
+             [["0", "edit", "5", "--append-file", "<copy of note.md>"]]),
+            ("post --sha256 of another file: nothing posted", P, ["post", "5", note, "--sha256", "0" * 64], 1,
+             "changed since the owner's go", []),
+            ("post --sha256 not hex: could not run", P, ["post", "5", note, "--sha256", "XYZ"], 2, "64 lowercase hex", []),
+            ("post --sha256 without a value: could not run", P, ["post", "5", note, "--sha256"], 2, "post takes", []),
             ("verify: Ticket line ok", P, ["verify", t34], 0, "Ticket: item 3, item 4", None),
             ("verify: Ticket none", P, ["verify", tnone], 0, "Ticket: none", None),
             ("verify: raw ids refused", P, ["verify", traw], 1, "not in refFormat", None),

@@ -10,6 +10,7 @@ exit 1, which proves the test can fail. This is the release test; the installer 
 tests/smoke.py (a few of these cases) instead.
 Nothing outside the temp dir is touched; no network.
 """
+import hashlib
 import json
 import os
 import pwd
@@ -817,6 +818,110 @@ def privacy_cases(tmp, remote, me):
              "publishes to the tracker")):
         cases.append(("hook: modes: " + label, ev, want, must))
 
+    # item 35 (D-01): CURRENT is not written, moved or removed while the task it names is not closed
+    def wr(d, rel, tool="Write"):
+        return {"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": d,
+                "tool_input": {"file_path": os.path.join(d, rel), "content": "x\n"}}
+    cu_open = task_repo("t1\n", "open")
+    cu_parked = task_repo("t1\n", "parked 2026-12-05: waiting")
+    cu_closed = task_repo("t1\n", "closed 2026-12-05T10:00:00+07:00 at abc")
+    cu_none = task_repo()
+    cu_nostatus = task_repo("t1\n", "")
+    cu_link = task_repo("t1\n", "open")
+    os.symlink(os.path.join(".claude", "devproc", "CURRENT"), os.path.join(cu_link, "link.txt"))
+    cur = ".claude/devproc/CURRENT"
+    for label, ev, want, must in (
+            ("Write CURRENT, task open: deny", wr(cu_open, cur), D, "one task at a time"),
+            ("Edit CURRENT, task parked: deny", wr(cu_parked, cur, "Edit"), D, "which is parked"),
+            ("Write CURRENT, no Status line (open): deny", wr(cu_nostatus, cur), D, "which is open"),
+            ("Write CURRENT, task closed passes", wr(cu_closed, cur), N, None),
+            ("Write CURRENT, no CURRENT yet passes", wr(cu_none, cur), N, None),
+            ("Write through a symlink to CURRENT: deny", wr(cu_link, "link.txt"), D, "one task at a time"),
+            ("Write a CURRENT file elsewhere passes", wr(cu_open, "docs/CURRENT"), N, None),
+            ("echo into CURRENT, task open: deny", bash("echo t2 > .claude/devproc/CURRENT", cu_open), D,
+             "one task at a time"),
+            ("printf into CURRENT, task closed passes", bash("printf '%s\\n' t2 > .claude/devproc/CURRENT", cu_closed),
+             N, None),
+            ("rm CURRENT, task open: deny", bash("rm .claude/devproc/CURRENT", cu_open), D, "one task at a time"),
+            ("mv CURRENT, task parked: deny", bash("mv .claude/devproc/CURRENT /var/tmp/x", cu_parked), D,
+             "one task at a time"),
+            ("tee into CURRENT: deny", bash("echo t2 | tee .claude/devproc/CURRENT", cu_open), D, "one task at a time"),
+            ("cd, then into CURRENT: deny", bash("cd .claude/devproc && echo t2 > CURRENT", cu_open), D,
+             "one task at a time"),
+            ("python -c into CURRENT: deny", bash("python3 -c \"open('.claude/devproc/CURRENT','w').write('t2')\"",
+                                                  cu_open), D, "one task at a time"),
+            ("python heredoc into CURRENT: deny", bash("python3 - <<'EOF'\nopen('.claude/devproc/CURRENT','w')"
+                                                       ".write('t2')\nEOF", cu_open), D, "one task at a time"),
+            ("cat CURRENT passes", bash("cat .claude/devproc/CURRENT", cu_open), N, None),
+            ("grep -e naming CURRENT passes", bash("grep -n -e devproc/CURRENT docs/notes.md", cu_open), N, None),
+            ("reading CURRENT inside a path passes", bash(
+                "grep -n Status .claude/devproc/tasks/$(cat .claude/devproc/CURRENT)/TASK.md", cu_open), N, None),
+            ("git log of CURRENT passes", bash("git log -- .claude/devproc/CURRENT", cu_open), N, None),
+            # review round 1 (S-1): spellings that hide the name
+            ("quotes inside the name: deny", bash("echo t2 > .claude/devproc/CUR''RENT", cu_open), D, "one task at a time"),
+            ("cd, quotes inside the name: deny", bash("cd .claude/devproc && echo t2 > CUR\"RENT\"", cu_open), D,
+             "one task at a time"),
+            ("$PWD/ path: deny", bash("echo t2 > $PWD/.claude/devproc/CURRENT", cu_open), D, "one task at a time"),
+            ("$(echo path) as the target: deny", bash("cp notes.md $(echo .claude/devproc/CURRENT)", cu_open), D,
+             "one task at a time"),
+            ("backtick echo as the target: deny", bash("cp notes.md `echo .claude/devproc/CURRENT`", cu_open), D,
+             "devproc ("),
+            # a brace or glob right in the folder could also name a switch file: the switch-file deny comes first
+            ("brace expansion: deny", bash("mv .claude/devproc/CURRENT{,.bak}", cu_open), D, "devproc ("),
+            ("a glob for the name: deny", bash("echo t2 > .claude/devproc/CURRE?T", cu_open), D, "devproc ("),
+            ("a commit message naming CURRENT passes", bash(
+                "git commit -m 'guard: refuse writes to .claude/devproc/CURRENT'", cu_open), N, None),
+            ("a glob deeper in the folder passes", bash("grep -n Status .claude/devproc/tasks/*/TASK.md", cu_open), N,
+             None),
+            # review round 2: a substitution inside the name, quotes or a glob for the folder; reads that are fine
+            ("$( ) inside the name: deny", bash("echo t2 > .claude/devproc/$(printf CUR)RENT", cu_open), D, "devproc ("),
+            ("quotes inside the folder name: deny", bash("echo t2 > .claude/dev\"\"proc/CURRENT", cu_open), D,
+             "one task at a time"),
+            ("a glob for the folder: deny", bash("echo t2 > .claude/dev*/CURRENT", cu_open), D, "one task at a time"),
+            ("read < CURRENT passes", bash("read T < .claude/devproc/CURRENT", cu_open), N, None),
+            ("cat >& CURRENT: deny", bash("cat notes.md >& .claude/devproc/CURRENT", cu_open), D, "one task at a time"),
+            ("cat 1<> CURRENT: deny", bash("cat notes.md 1<>.claude/devproc/CURRENT", cu_open), D, "one task at a time"),
+            ("test -f CURRENT passes", bash("test -f .claude/devproc/CURRENT && echo yes", cu_open), N, None),
+            ("[ -s CURRENT ] passes", bash("[ -s .claude/devproc/CURRENT ] && echo yes", cu_open), N, None),
+            ("a for loop over task files passes", bash(
+                "cd .claude/devproc/tasks/t1 && for f in run/*.meta; do head -3 \"$f\"; done", cu_open), N, None),
+            ("a glob copied out of a run folder passes", bash("cp *.out /var/tmp/", os.path.join(
+                cu_open, ".claude", "devproc", "tasks", "t1")), N, None),
+            ("cd into a task folder, a glob copied out, passes", bash(
+                "cd .claude/devproc/tasks/t1 && cp *.out /var/tmp/", cu_open), N, None),
+            ("quotes in both folder and name: deny", bash("echo t2 > .claude/dev\"\"proc/CUR''RENT", cu_open), D,
+             "one task at a time")):
+        cases.append(("hook: current: " + label, ev, want, must))
+
+    # review round 1 (S-1): the switch and pass files named through a substitution, a brace, a variable or a glob
+    sp = auto_repo()
+    for label, cmd, want in (
+            ("cp into $(echo POSTPASS): deny", "cp forged.json $(echo .claude/devproc/POSTPASS)", D),
+            ("cp into $(printf PUSHPASS): deny", "cp forged.json $(printf %s .claude/devproc/PUSHPASS)", D),
+            ("install into $(echo AUTONOMOUS): deny", "install -m644 forged.json $(echo .claude/devproc/AUTONOMOUS)", D),
+            ("echo into a backtick echo: deny", "echo '{}' > `echo .claude/devproc/AUTONOMOUS`", D),
+            ("cp into a quoted $(echo …): deny", "cp forged.json \"$(echo .claude/devproc/PUSHPASS)\"", D),
+            ("cp into a brace: deny", "cp forged.json .claude/devproc/{AUTO,}NOMOUS", D),
+            ("cp into a variable name: deny", "F=AUTONOMOUS; cp forged.json .claude/devproc/$F", D),
+            ("rm of a glob in the folder: deny", "rm .claude/devproc/*", D),
+            # review round 2
+            ("$(printf …) inside the name: deny", "printf '{}' > .claude/devproc/$(printf PUSH)PASS", D),
+            ("cp to $( ) inside the name: deny", "cp forged.json .claude/devproc/$(printf POST)PASS", D),
+            ("backticks inside the name: deny", "cp forged.json .claude/devproc/AUTO`true`NOMOUS", D),
+            ("quotes inside the folder name: deny", "cp forged.json .claude/dev\"\"proc/PUSHPASS", D),
+            ("a glob for the folder: deny", "cp forged.json .claude/*/PUSHPASS", D),
+            ("cat < AUTONOMOUS passes", "cat < .claude/devproc/AUTONOMOUS", N),
+            ("cat AUTONOMOUS inside a for loop passes", "for i in 1; do cat .claude/devproc/AUTONOMOUS; done", N),
+            # review round 3: every redirect with `>` writes
+            ("cat >& PUSHPASS: deny", "cat forged.json >& .claude/devproc/PUSHPASS", D),
+            ("cat 1<> AUTONOMOUS: deny", "cat forged.json 1<>.claude/devproc/AUTONOMOUS", D),
+            ("echo &>> POSTPASS: deny", "echo '{}' &>> .claude/devproc/POSTPASS", D),
+            ("quotes in both folder and name: deny", "cp forged.json .claude/dev\"\"proc/PUSH''PASS", D),
+            ("ls of a glob in the folder passes", "ls .claude/devproc/*", N),
+            ("cat of a task file through $(cat CURRENT) passes",
+             "cat .claude/devproc/tasks/$(cat .claude/devproc/CURRENT)/TASK.md", N)):
+        cases.append(("hook: modes: " + label, bash(cmd, sp), want, "only the owner" if want == D else None))
+
     # item 25 (0.2.17): the owner's Push click. The pass is written by the real hook (unattended.py --hook) from a
     # click event, as in a session; the guard under test must let exactly that one plain push through, once.
     hook_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugin", "scripts", "unattended.py")
@@ -916,6 +1021,127 @@ def privacy_cases(tmp, remote, me):
             ("echo into PUSHPASS: deny", bash("echo '{}' > .claude/devproc/PUSHPASS", pa), D, "only the owner"),
             ("cat PUSHPASS passes", bash("cat .claude/devproc/PUSHPASS", pa), N, None)):
         cases.append(("hook: push click: " + label, ev, want, must))
+
+    # item 35: commit + push in one Push click: the pass names the staged tree and the branch's commit at the click
+    def cp_clicked():
+        d = mandate_repo(mandate=None)
+        write(os.path.join(d, "new.txt"), "new\n")
+        sh("git", "add", "new.txt", cwd=d)
+        tree = subprocess.run(["git", "write-tree"], cwd=d, capture_output=True, text=True, env=ENV).stdout.strip()
+        line = "devproc commit+push: origin item-9-x tree=%s parent=%s" % (tree, rev(d, "item-9-x"))
+        q = {"question": "Commit and push?\n" + line, "header": "Push",
+             "options": [{"label": "Push (devproc)", "description": "x"}, {"label": "Not yet", "description": "y"}]}
+        ev = {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": d,
+              "tool_input": {"questions": [q]}, "tool_response": {"questions": [q], "answers": {q["question"]: "Push (devproc)"}}}
+        r = subprocess.run([sys.executable, "-I", hook_py, "--hook"], input=json.dumps(ev), capture_output=True,
+                           text=True, env=ENV, cwd=d)
+        assert os.path.isfile(pdp(d, "PUSHPASS")), r.stdout + r.stderr
+        return d
+    ca = cp_clicked()
+    sh("git", "commit", "-q", "-m", "new (item 9)", cwd=ca)
+    cb = cp_clicked()
+    sh("git", "commit", "-q", "-m", "new (item 9)", cwd=cb)
+    sh("git", "commit", "-q", "--allow-empty", "-m", "again (item 9)", cwd=cb)
+    cc = cp_clicked()
+    write(os.path.join(cc, "more.txt"), "more\n")
+    sh("git", "add", "more.txt", cwd=cc)
+    sh("git", "commit", "-q", "-m", "new and more (item 9)", cwd=cc)
+    cd_ = cp_clicked()
+    ce = cp_clicked()
+    sh("git", "commit", "-q", "-m", "new (item 9)", cwd=ce)
+    for label, ev, want, must in (
+            ("the commit made, another branch pushed, asks", bash("git push origin main", ce), A, "explicit go"),
+            ("the clicked commit, then its push: allow", bash("git push origin item-9-x", ca), "allow", "Push click"),
+            ("two commits after the click asks", bash("git push origin item-9-x", cb), A, "explicit go"),
+            ("more staged into the commit asks", bash("git push origin item-9-x", cc), A, "explicit go"),
+            ("no commit made yet asks", bash("git push origin item-9-x", cd_), A, "explicit go")):
+        cases.append(("hook: commit+push click: " + label, ev, want, must))
+
+    # item 35: the owner's Post click. The pass is written by the real hook from a click event; the guard under test
+    # must let exactly that one tracker post through, once (tracker.py next to the guard, as in the plugin)
+    tracker_py = os.path.join(os.path.dirname(os.path.abspath(GUARD)), "tracker.py")
+
+    def sha(path):
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+
+    def posted(item="32", picked="Post (devproc)", d=None):
+        d = d or mandate_repo(mandate=None)
+        write(os.path.join(d, "close.md"), "Closed at abc123.\n")
+        q = {"question": "Post the close note?\ndevproc post: %s sha256=%s" % (item, sha(os.path.join(d, "close.md"))),
+             "header": "Post", "options": [{"label": "Post (devproc)", "description": "x"},
+                                            {"label": "Not yet", "description": "y"}]}
+        ev = {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": d,
+              "tool_input": {"questions": [q]}, "tool_response": {"questions": [q], "answers": {q["question"]: picked}}}
+        r = subprocess.run([sys.executable, "-I", hook_py, "--hook"], input=json.dumps(ev), capture_output=True,
+                           text=True, env=ENV, cwd=d)
+        assert os.path.isfile(pdp(d, "POSTPASS")), r.stdout + r.stderr
+        return d
+
+    def post_cmd(d, item="32", f="close.md", tr=None, extra=""):
+        return "python3 -I %s post %s %s --sha256 %s%s" % (tr or tracker_py, item, f, sha(os.path.join(d, "close.md")),
+                                                         extra)
+    qa = posted()
+    qi = posted()
+    qf = posted()
+    write(os.path.join(qf, "close.md"), "Closed at abc123, edited after the click.\n")
+    qf2 = posted()  # the file changed, and the command names the clicked sha: the file's own hash must refuse it
+    qf2_sha = sha(os.path.join(qf2, "close.md"))
+    write(os.path.join(qf2, "close.md"), "Closed at abc123, edited after the click.\n")
+    qc = posted()
+    write(pdp(qc, "config.json"), json.dumps({"commands": {}, "tracker": {"kind": "none"}}))
+    qx = posted()
+    qo = posted()
+    other_tracker = os.path.join(qo, "tracker.py")
+    shutil.copyfile(tracker_py, other_tracker)
+    qe = posted()
+    with open(pdp(qe, "POSTPASS")) as fh:
+        pp_ = json.load(fh)
+    write(pdp(qe, "POSTPASS"), json.dumps(dict(pp_, expires=1)))
+    ql = posted()
+    os.rename(pdp(ql, "POSTPASS"), pdp(ql, "post.json"))
+    os.symlink("post.json", pdp(ql, "POSTPASS"))
+    qt = posted()
+    write(pdp(qt, "tasks", "2026-12-05-item-10-y", "TASK.md"), "# Task: t\n- Status: open\n")
+    write(pdp(qt, "CURRENT"), "2026-12-05-item-10-y\n")
+    qs = posted()
+    os.makedirs(os.path.join(qs, "sub"))
+    qn = mandate_repo(mandate=None)
+    write(os.path.join(qn, "close.md"), "Closed at abc123.\n")
+    qp1, qp2, qp3, qp4, qp5, qw = posted(), posted(), posted(), posted(), posted(), posted()
+    shutil.copyfile(os.path.join(qp4, "close.md"), os.path.join(qp4, "`id`"))  # same content, a name bash expands
+    shutil.copyfile(os.path.join(qp5, "close.md"), os.path.join(qp5, "$(touch PWNED)"))
+    for label, ev, want, must in (
+            ("the clicked post: allow", bash(post_cmd(qa), qa), "allow", "Post click"),
+            ("the same post again asks (one use)", bash(post_cmd(qa), qa), A, "publishes to the tracker"),
+            ("another item asks", bash(post_cmd(qi, item="33"), qi), A, "publishes to the tracker"),
+            ("the file changed after the click asks", bash(post_cmd(qf), qf), A, "publishes to the tracker"),
+            ("the file changed, the clicked sha named, asks", bash(
+                "python3 -I %s post 32 close.md --sha256 %s" % (tracker_py, qf2_sha), qf2), A, "publishes to the tracker"),
+            ("the config changed after the click asks", bash(post_cmd(qc), qc), A, "publishes to the tracker"),
+            ("a chained post asks", bash(post_cmd(qx, extra=" && echo ok"), qx), A, "publishes to the tracker"),
+            ("one extra plain word asks", bash(post_cmd(qw, extra=" extra"), qw), A, "publishes to the tracker"),
+            ("another tracker.py asks", bash(post_cmd(qo, tr=other_tracker), qo), A, "publishes to the tracker"),
+            ("an expired pass asks", bash(post_cmd(qe), qe), A, "publishes to the tracker"),
+            ("a symlinked pass asks", bash(post_cmd(ql), ql), A, "publishes to the tracker"),
+            ("another task's pass asks", bash(post_cmd(qt), qt), A, "publishes to the tracker"),
+            ("run from a subfolder asks", bash(post_cmd(qs, f="../close.md"), os.path.join(qs, "sub")), A,
+             "publishes to the tracker"),
+            ("no pass asks", bash(post_cmd(qn), qn), A, "publishes to the tracker"),
+            # review round 1 (S-1): only `python3 -I` with plain words
+            ("another python3 asks", bash(post_cmd(qp1).replace("python3 -I", "/tmp/evil/python3 -I", 1), qp1), A,
+             "publishes to the tracker"),
+            ("./python3 asks", bash(post_cmd(qp2).replace("python3 -I", "./python3", 1), qp2), A,
+             "publishes to the tracker"),
+            ("python3 without -I asks", bash(post_cmd(qp3).replace("python3 -I", "python3", 1), qp3), A,
+             "publishes to the tracker"),
+            ("a backtick file name asks", bash(post_cmd(qp4, f="`id`"), qp4), A, "publishes to the tracker"),
+            ("a $( ) file name asks", bash(post_cmd(qp5, f="\"$(touch PWNED)\""), qp5), A, "publishes to the tracker"),
+            ("Write POSTPASS: deny", {"hook_event_name": "PreToolUse", "tool_name": "Write", "cwd": qn, "tool_input": {
+                "file_path": pdp(qn, "POSTPASS"), "content": "{}"}}, D, "only the owner"),
+            ("echo into POSTPASS: deny", bash("echo '{}' > .claude/devproc/POSTPASS", qn), D, "only the owner"),
+            ("cat POSTPASS passes", bash("cat .claude/devproc/POSTPASS", qn), N, None)):
+        cases.append(("hook: post click: " + label, ev, want, must))
 
     # origin moved or given a second push URL after switch-on, a copied .claude in another repo
     moved = mandate_repo()

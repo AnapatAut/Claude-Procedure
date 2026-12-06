@@ -81,7 +81,7 @@ Pick the profile at the start and write it in the task file. Move up a profile a
 
 **Rule:** cut the work into units small enough to prove one at a time. Each unit runs inventory → change → verify → close, and each step has an exit.
 
-- One task is current at a time. Before a new one starts, the current one is closed (its close record written) or parked with a written reason, so no task ends without a verdict.
+- One task is current at a time. A new one starts only after the current one is closed (its close record written), so no task ends without a verdict. A task parked with a written reason resumes once the current one is closed.
 
 **Light form:** one unit with two steps: inventory (what it touches) and change + verify.
 

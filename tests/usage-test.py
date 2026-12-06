@@ -5,9 +5,9 @@ usage: usage-test.py [PLUGIN_DIR]     (default: ../plugin next to this file)
 
 Facts are read from the plugin itself, never typed here: the skill folders and their frontmatter
 (argument-hint, disable-model-invocation), the `devproc` subcommands in unattended.py's main(),
-and the Mode and Push labels in unattended.py. The guide must have a table row per skill naming
+and the Mode, Mandate and Push words in unattended.py. The guide must have a table row per skill naming
 `/devproc:<name>`, "owner only" exactly for the owner-only skills, and the skill's argument-hint (or
-"none"); every `devproc <subcommand>`; every Mode label, the Push header and label.
+"none"); every `devproc <subcommand>`; every Mode label, the Mandate header, the Push header and label.
 Then it plants defects in a copy of the guide text (a row removed, an owner mark swapped, a hint
 changed, a subcommand or label dropped) and each must be reported. Exit 0 = all checks and every
 planted defect caught; 1 = a mismatch or a planted defect not caught; 2 = usage.
@@ -40,7 +40,8 @@ def facts(plugin):
     subs = re.findall(r'"([a-z]+)"', m.group(1)) if m else []
     labels = re.search(r'LABELS = \{"([^"]+)": "step-gated", "([^"]+)": "autonomous", LABEL', src)
     label = re.search(r'^LABEL = "([^"]+)"', src, re.M)
-    words = [re.search(r'^%s = "([^"]+)"' % k, src, re.M) for k in ("HEADER", "PUSH_HEADER", "PUSH_LABEL")]
+    words = [re.search(r'^%s = "([^"]+)"' % k, src, re.M)
+             for k in ("HEADER", "MANDATE_HEADER", "POST_HEADER", "POST_LABEL", "PUSH_HEADER", "PUSH_LABEL")]
     prompts = ([labels.group(1), labels.group(2)] if labels else []) + ([label.group(1)] if label else [])
     prompts += [w.group(1) for w in words if w]
     return skills, subs, prompts, (labels and label and all(words) and m) is not None
@@ -120,6 +121,8 @@ def main(argv):
         ("a devproc subcommand dropped", re.sub(r"`devproc %s\b" % subs[-1], "`devproc zz", guide)),
         ("a Mode label changed", guide.replace("`%s`" % prompts[1], "`Autonomous`")),
         ("the Push label changed", guide.replace("`%s`" % prompts[-1], "`Push`")),
+        ("the Mandate header changed", guide.replace("`%s`" % prompts[-5], "`Mandat`")),
+        ("the Post label changed", guide.replace("`%s`" % prompts[-3], "`Post`")),
         ("a row's \"what it does\" emptied", re.sub(r"(?m)^(\| `/devproc:%s` \|.*\|) [^|]+ \|$" % agent, r"\1  |", guide)),
         ("a row's example names another command", re.sub(r"(?m)^(\| `/devproc:%s` \|[^|]*\|[^|]*(?:\\\|[^|]*)*\|) `/devproc:%s" % (agent, agent), r"\1 `/devproc:zz", guide)),
         ("the feedback section removed", guide.replace("## Feedback", "## Notes")),

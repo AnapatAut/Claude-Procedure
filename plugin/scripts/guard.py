@@ -1474,13 +1474,15 @@ MANDATE_PROGS = ("devproc", "devproc-unattended", "unattended.py")
 MANDATE_AGENT_SUBS = ("status", "pause", "push", "pr", "ship")
 # the owner's switch files in .claude/devproc/: unattended and autonomous mode, the record of a pause, and the
 # one-time pass for a push the owner clicked (item 25)
-SWITCH_FILES = ("UNATTENDED", "AUTONOMOUS", "PAUSED", "PUSHPASS")
+SWITCH_FILES = ("UNATTENDED", "AUTONOMOUS", "PAUSED", "PUSHPASS", "POSTPASS")
+# one-time passes from the owner's click: a push (item 25) or a tracker post (item 35), 10 minutes each
+PASS_FILES = ("PUSHPASS", "POSTPASS")
 # the only push a pass lets through: git push <remote> <ref> [<ref> ...], no options, nothing else in the command
 PLAIN_PUSH = re.compile(r"git push ([A-Za-z0-9_][A-Za-z0-9._-]*)((?: [A-Za-z0-9_][A-Za-z0-9._/-]*)+)")
 PROG_TEXT = re.compile(r"devproc-unattended|unattended\.py|(?<![\w./-])devproc(?![\w./-])")
 # commands that only read the files they name (a redirect onto the mandate is still refused)
 MANDATE_READERS = {"grep", "rg", "cat", "head", "tail", "less", "more", "ls", "stat", "file", "wc", "diff", "cmp",
-                   "sha256sum", "md5sum", "jq", "echo", "printf"}
+                   "sha256sum", "md5sum", "jq", "echo", "printf", "test", "[", "[[", "read"}
 MANDATE_GIT_READS = {"grep", "log", "show", "diff", "status", "blame", "ls-files"}  # git commands that only read
 # the switch run as text fed to a shell or interpreter: a pipe into one, or a here-document one reads
 SWITCH_TEXT = re.compile(r"(?:devproc-unattended|unattended\.py|(?<![\w./-])devproc)['\"]?\s*[,\s]\s*['\"]?"
@@ -1495,8 +1497,8 @@ OWN_SWITCHES = {name: os.path.realpath(os.path.join(os.path.dirname(os.path.absp
 MANDATE_DENY = ("devproc (modes): only the owner switches autonomous or unattended mode on, by picking it in a "
                 "choice prompt with the header Mode (/devproc:mode). The agent may read the state (devproc status), "
                 "switch the task down to step-gated (devproc pause \"<reason>\"), and use `devproc ship`, `push` "
-                "and `pr`, but not write, move or remove .claude/devproc/UNATTENDED, AUTONOMOUS, PAUSED or PUSHPASS "
-                "(the owner's push pass), or run any other subcommand or the hook.")
+                "and `pr`, but not write, move or remove .claude/devproc/UNATTENDED, AUTONOMOUS, PAUSED, PUSHPASS "
+                "or POSTPASS (the owner's push and post passes), or run any other subcommand or the hook.")
 
 
 def mandate_stale(dp, name="UNATTENDED"):
@@ -1510,9 +1512,9 @@ def mandate_stale(dp, name="UNATTENDED"):
     try:
         with open(path, encoding="utf-8") as f:
             m = json.load(f)
-        if name == "PUSHPASS" and not (isinstance(m, dict) and isinstance(m.get("expires"), int)
+        if name in PASS_FILES and not (isinstance(m, dict) and isinstance(m.get("expires"), int)
                                        and time.time() <= m["expires"]):
-            return True  # a push pass lasts 10 minutes
+            return True  # a push or post pass lasts 10 minutes
         with open(os.path.join(dp, "CURRENT"), encoding="utf-8", errors="replace") as f:
             name = f.read().strip()
         with open(os.path.join(dp, "tasks", name, "TASK.md"), encoding="utf-8", errors="replace") as f:
@@ -1588,7 +1590,16 @@ def push_pass_allow(cmd, cwd):
     with open(path, encoding="utf-8") as f:
         p = json.load(f)
     refs = {}
-    for name in m.group(2).split():
+    nxt = p.get("next")
+    if nxt:  # commit + push (item 35): one new commit with the clicked tree, its only parent the clicked commit
+        names = m.group(2).split()
+        if len(names) != 1 or pass_full_ref(cwd, names[0]) != nxt.get("ref"):
+            return None
+        sha = pass_git(cwd, "rev-parse", "--verify", "-q", nxt["ref"])
+        if (not sha or pass_git(cwd, "rev-parse", "--verify", "-q", sha + "^{tree}") != nxt.get("tree")
+                or (pass_git(cwd, "rev-list", "--parents", "-n", "1", sha) or "").split() != [sha, nxt.get("parent")]):
+            return None
+    for name in ([] if nxt else m.group(2).split()):
         full = pass_full_ref(cwd, name)
         if full is None:
             return None
@@ -1605,6 +1616,54 @@ def push_pass_allow(cmd, cwd):
         return None
     return ("devproc: push approved by the owner's Push click at %s (a one-time pass, now used; leak scan clean)."
             % p.get("at"))
+
+
+POST_WORD = re.compile(r"[A-Za-z0-9_./-]+")
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def post_pass_allow(cmd, cwd):
+    """The allow reason when the owner's one-time post pass (.claude/devproc/POSTPASS, written by the Post click
+    hook, item 35) is for exactly this tracker post, now: `python3 -I <devproc's own tracker.py> post <id> <file>
+    --sha256 <hex>` alone, in plain words, run from the project's root, the item and the file's sha256 as clicked, the config
+    unchanged since the click. The pass is deleted first. Else None: the post asks as before."""
+    # review round 1 (S-1): only plain words (no `$`, backticks, globs, spaces: what the guard checks is what the
+    # shell runs; a chain, pipe or redirect adds words the count below refuses), and python3 exactly, with -I
+    toks = tokenize(cmd.strip())
+    if not toks or any(not POST_WORD.fullmatch(t) for t in toks) or toks[:2] != ["python3", "-I"]:
+        return None
+    toks = toks[:1] + toks[2:]
+    if len(toks) != 7 or toks[2] != "post" or toks[5] != "--sha256" or not re.fullmatch(r"[0-9a-f]{64}", toks[6]):
+        return None
+    own = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tracker.py"))
+    if os.path.realpath(os.path.join(cwd, toks[1])) != own:
+        return None
+    dp = devproc_dir_up(cwd)
+    if not dp or os.path.realpath(dp) != os.path.realpath(os.path.join(cwd, ".claude", "devproc")):
+        return None  # tracker.py reads the config of the folder it runs in: the one the pass pinned
+    path = os.path.join(dp, "POSTPASS")
+    # an expired pass or another task's was deleted by burn_stale_mandate at the start of this call
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        p = json.load(f)
+    if (not isinstance(p, dict) or p.get("id") != toks[3] or p.get("sha256") != toks[6]
+            or sha256_file(os.path.join(cwd, toks[4])) != toks[6]
+            or sha256_file(os.path.join(dp, "config.json")) != p.get("config")):
+        return None
+    try:
+        os.remove(path)  # once (post): a pass that cannot be removed lets nothing through
+    except OSError:
+        return None
+    return ("devproc: tracker post approved by the owner's Post click at %s (a one-time pass, now used; tracker.py "
+            "scans the text and checks the file's sha256)." % p.get("at"))
 
 
 def devproc_dir_up(cwd):
@@ -1923,6 +1982,88 @@ def mandate_cmd(cmd, cwd):
     return ("ask", head + pr_text + ". The pull request needs the owner's explicit go, also in unattended mode.")
 
 
+# review round 1 of item 35 (S-1): spellings that name a protected file without writing its name plainly
+SWITCH_NAME_RX = re.compile(r"(?:^|/)(?:UNATTENDED|AUTONOMOUS|PAUSED|PUSHPASS|POSTPASS)[^/\s]*$")
+SWITCH_CODE_RX = re.compile(r"devproc/(?:UNATTENDED|AUTONOMOUS|PAUSED|PUSHPASS|POSTPASS)")
+CURRENT_NAME_RX = re.compile(r"(?:^|/)CURRENT[)`]*$")
+CURRENT_CODE_RX = re.compile(r"devproc/CURRENT")
+# commands that print a path they are given: inside a substitution their output becomes another command's argument
+SUBST_PRINTERS = {"echo", "printf", "ls", "find", "realpath", "readlink", "basename", "dirname", "xargs"}
+DYNAMIC_PART = re.compile(r"[$*?\[\]{}`]")  # a variable, substitution, glob or brace the shell expands
+# a cd into the devproc folder itself (not a task folder below it)
+WORKS_IN_DEVPROC = re.compile(r"(?:^|[;&|(\s])(?:cd|pushd)\s+[^\s;&|]*devproc/?(?=$|[\s;&|)])")
+# any redirect with `>` writes (`>`, `>>`, `>|`, `&>`, `>&`, `<>`); only a bare `<` or `<<<` reads (review round 3)
+WRITE_REDIRECT = re.compile(r">")
+SHELL_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "time"}
+
+
+def mentions(cmd, *words):
+    """True when the command, with quotes and backslashes taken out (dev""proc, CUR''RENT), contains a word."""
+    plain = cmd.replace("'", "").replace('"', "").replace("\\", "")
+    return any(w in plain for w in words)
+
+
+def in_devproc_folder(cwd):
+    return os.path.realpath(cwd).endswith(os.sep + os.path.join(".claude", "devproc"))
+
+
+def first_word(seg):
+    """The command a segment runs: assignments and shell keywords (do, then, ...) left out."""
+    words = [t for t in seg if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t) and t not in SHELL_KEYWORDS]
+    return words
+EMBEDDED_SUBST = re.compile(r"(?:\$\(|`)\s*([^\s`)]+)")
+
+
+def protected_hits(cmd, cwd, name_rx, code_rx):
+    """For a Bash command: a list of (segment, indexes of the tokens that may name a protected file, a reason the
+    segment cannot be read as a plain read or None); None when the quoting cannot be parsed. A token may name one
+    when its last part matches name_rx, or when that part holds a variable, glob or brace and the token is inside
+    .claude/devproc/ (or the command works in that folder). A segment inside $( ) or with backticks whose command
+    prints a path (echo, printf, ls ...) hands that path to another command: it is never a plain read."""
+    segs = segments(split_heredocs(cmd, cwd)[0])
+    if segs is None:
+        return None
+    in_dp = in_devproc_folder(cwd) or bool(WORKS_IN_DEVPROC.search(cmd))
+    out, stack, prev = [], [], None
+    for seg in segs:
+        if seg == "(":
+            stack.append(bool(prev) and prev[-1].endswith(("$", "<", ">")))
+            continue
+        if seg == ")":
+            if stack:
+                stack.pop()
+            continue
+        prev = seg
+        named = []
+        for i, t in enumerate(seg):
+            if i > 0 and seg[i - 1] in INTERPRETER_CODE_FLAGS and code_rx.search(t):
+                named.append(i)  # code after -c/-e that names the file (python3 -c "open('…/CURRENT','w')")
+                continue
+            embedded = "$(" in t or "`" in t
+            if re.search(r"\s", t) and not embedded:
+                continue  # a message or other text, not a path
+            folder, _, last = t.rstrip("/").rpartition("/")
+            # a variable, glob or brace in a name right inside .claude/devproc/ (or in the folder the command works
+            # in), not deeper (tasks/*/TASK.md is not a switch file)
+            # `.claude/devproc/$` is the start of `$(…)PASS` inside the name; a bare `$` starts a substitution
+            if name_rx.search(t) or (DYNAMIC_PART.search(last) and t != "$"
+                                     and (folder.endswith(".claude/devproc") or (not folder and in_dp))):
+                named.append(i)
+        if not named:
+            continue
+        words = first_word(seg)
+        first = base(words[0]) if words else ""
+        why = None
+        if any(stack) and first in SUBST_PRINTERS:
+            why = "its path is printed inside $( ) for another command"
+        for t in seg:
+            m = EMBEDDED_SUBST.search(t)
+            if m and base(m.group(1)) in SUBST_PRINTERS:
+                why = "its path is printed inside a command substitution for another command"
+        out.append((seg, named, why))
+    return out
+
+
 def mandate_write(tool, tin, cwd):
     """A deny reason when the agent would write, move or remove the mandate, or run the switch; else None."""
     if tool in MANDATE_WRITE_TOOLS:
@@ -1936,24 +2077,102 @@ def mandate_write(tool, tin, cwd):
         for seg, k in switch_runs(cmd, cwd):
             if seg is None or switch_sub(seg, k) not in MANDATE_AGENT_SUBS:
                 return MANDATE_DENY
-        near = "devproc" in cmd or (os.sep + os.path.join(".claude", "devproc")) in os.path.realpath(cwd)
+        # quotes can split a word (dev""proc) and a glob can stand for the folder (.claude/*/PUSHPASS)
+        near = (mentions(cmd, "devproc", "UNATTENDED", "AUTONOMOUS", "PAUSED", "PUSHPASS", "POSTPASS")
+                or (os.sep + os.path.join(".claude", "devproc")) in os.path.realpath(cwd))
         if near:
-            segs = segments(split_heredocs(cmd, cwd)[0])
-            if segs is None:
+            hits = protected_hits(cmd, cwd, SWITCH_NAME_RX, SWITCH_CODE_RX)
+            if hits is None:
                 return MANDATE_DENY
-            for seg in segs:
-                if seg in ("(", ")"):
-                    continue
-                named = [i for i, t in enumerate(seg)
-                         if re.search(r"(?:^|/)(?:UNATTENDED|AUTONOMOUS|PAUSED|PUSHPASS)[^/\s]*$", t)]
-                if not named:
-                    continue
-                words = [t for t in seg if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t)]
+            for seg, named, why in hits:
+                words = first_word(seg)
                 first = base(words[0]) if words else ""
                 sub = next((t for t in words[1:] if not t.startswith("-")), "") if first in ("git", "git.exe") else ""
-                redirect = any(i > 0 and re.search(r"[<>]", seg[i - 1]) for i in named)
-                if redirect or not (first in MANDATE_READERS or sub in MANDATE_GIT_READS):
+                redirect = any(i > 0 and WRITE_REDIRECT.search(seg[i - 1]) for i in named)
+                if redirect or why or not (first in MANDATE_READERS or sub in MANDATE_GIT_READS):
                     return MANDATE_DENY
+    return None
+
+
+# item 35 (D-01): a new task starts only after the old one is closed. The agent may run /devproc:start itself, so
+# CURRENT is not written, moved or removed while the task it names is not closed (open, parked, or no Status line)
+CURRENT_DENY = ("devproc (one task at a time): .claude/devproc/CURRENT names the task %s, which is %s. A new task "
+                "starts, and a parked one resumes, only after that task is closed (/devproc:close): CURRENT is not "
+                "written, moved or removed until then. Reading it is fine.")
+INTERPRETER_CODE_FLAGS = ("-c", "-e", "-E", "--eval", "--command")
+
+
+def current_held(dp):
+    """(task, status) when dp's CURRENT names a task whose Status is not closed (a TASK.md without a Status line
+    counts as open); ("?", "unreadable") when CURRENT exists but cannot be read; else None (no CURRENT, an empty
+    or odd one, a task folder without TASK.md, a closed task)."""
+    if not dp:
+        return None
+    path = os.path.join(dp, "CURRENT")
+    if not os.path.lexists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            name = f.read().strip()
+    except OSError:
+        return ("?", "unreadable")
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        return None
+    try:
+        with open(os.path.join(dp, "tasks", name, "TASK.md"), encoding="utf-8", errors="replace") as f:
+            st = TASK_STATUS.search(f.read())
+    except OSError:
+        return None
+    status = st.group(1).lower() if st else "open"
+    return None if status == "closed" else (name, status)
+
+
+def is_current_path(path):
+    return os.path.basename(path) == "CURRENT" and path.split(os.sep)[-3:-1] == [".claude", "devproc"]
+
+
+def current_write(tool, tin, cwd):
+    """A deny reason when the agent would write, move or remove .claude/devproc/CURRENT while the task it names is
+    not closed; else None. Reads (cat, grep, git log ...) pass."""
+    if tool in MANDATE_WRITE_TOOLS:
+        p = tin.get("file_path") or tin.get("notebook_path") or ""
+        joined = os.path.abspath(os.path.join(cwd, os.path.expanduser(p)))
+        for full in (joined, os.path.realpath(joined)):
+            if is_current_path(full):
+                held = current_held(os.path.dirname(full))
+                return CURRENT_DENY % held if held else None
+        return None
+    if tool != "Bash":
+        return None
+    cmd = tin.get("command") or ""
+    # quotes can split the name (CUR''RENT) or the folder (dev""proc), a glob can stand for the folder
+    if not mentions(cmd, "devproc", "CURRENT") and (os.sep + os.path.join(".claude", "devproc")) not in os.path.realpath(cwd):
+        return None
+    up = devproc_dir_up(cwd)
+    if FED_TO_SHELL.search(cmd) and "CURRENT" in cmd:  # code fed to a shell or interpreter (a heredoc too)
+        held = current_held(up)
+        if held:
+            return CURRENT_DENY % held
+    hits = protected_hits(cmd, cwd, CURRENT_NAME_RX, CURRENT_CODE_RX)
+    if hits is None:  # quoting devproc cannot read: refused while a task holds CURRENT
+        held = current_held(up)
+        return CURRENT_DENY % held if held else None
+    for seg, named, why in hits:
+        held = None
+        for i in named:
+            d = os.path.dirname(os.path.abspath(os.path.join(cwd, os.path.expanduser(seg[i]))))
+            # a folder that is not a real devproc folder ($PWD/..., a glob): the one the command runs under
+            mine = d.split(os.sep)[-2:] == [".claude", "devproc"] and os.path.lexists(os.path.join(d, "CURRENT"))
+            held = held or current_held(d if mine else up)
+        if not held:
+            continue
+        words = first_word(seg)
+        first = base(words[0]) if words else ""
+        sub = next((t for t in words[1:] if not t.startswith("-")), "") if first in ("git", "git.exe") else ""
+        redirect = any(i > 0 and WRITE_REDIRECT.search(seg[i - 1]) for i in named)
+        # code after -c/-e is refused because no interpreter is a reader; `grep -e devproc/CURRENT` only reads
+        if redirect or why or not (first in MANDATE_READERS or sub in MANDATE_GIT_READS):
+            return CURRENT_DENY % held
     return None
 
 
@@ -2165,7 +2384,7 @@ def decide(event):
     tin = event.get("tool_input") or {}
     cwd = event.get("cwd") or os.getcwd()
 
-    guarded = mandate_write(tool, tin, cwd)
+    guarded = mandate_write(tool, tin, cwd) or current_write(tool, tin, cwd)
     if guarded:
         return ("deny", guarded)
     try:  # every call: a mandate whose task is no longer the current, open one is deleted
@@ -2248,6 +2467,13 @@ def decide(event):
                      + ". Shared databases are read-only by default; a write needs a written, "
                      "scoped approval with a pre-image and a verify step.")
     parts += pask
+    if TRACKER_POST.search(cmd) and not parts:  # the owner's Post click (item 35): exactly the clicked post, alone
+        try:
+            allowed = post_pass_allow(cmd, cwd)
+        except Exception:  # a pass or file that cannot be read lets nothing through
+            allowed = None
+        if allowed:
+            return ("allow", allowed)
     if TRACKER_POST.search(cmd):
         parts.append("devproc: tracker.py post publishes to the tracker: it needs the owner's go, every time "
                      "(tracker.py scans the text first and refuses on a hit).")
