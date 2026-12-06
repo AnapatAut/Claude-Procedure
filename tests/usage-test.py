@@ -9,7 +9,10 @@ and the Mode, Mandate and Push words in unattended.py. The guide must have a tab
 `/devproc:<name>`, "owner only" exactly for the owner-only skills, and the skill's argument-hint (or
 "none"); every `devproc <subcommand>`; every Mode label, the Mandate header, the Push header and label.
 Then it plants defects in a copy of the guide text (a row removed, an owner mark swapped, a hint
-changed, a subcommand or label dropped) and each must be reported. Exit 0 = all checks and every
+changed, a subcommand or label dropped) and each must be reported. It also checks that the Mode question's
+reading (item 38: recommend the cleanest mode for the task, say whether autonomous and unattended are clean)
+is in skill decision and that start, mode, the 10-modes rule and the guide point to it, with a planted defect
+for each required text and for each old "always recommend" text put back. Exit 0 = all checks and every
 planted defect caught; 1 = a mismatch or a planted defect not caught; 2 = usage.
 """
 import os
@@ -88,6 +91,63 @@ def check(guide, skills, subs, prompts):
     return problems
 
 
+# item 38: the Mode question recommends the cleanest mode for the task and says whether autonomous and unattended
+# are clean for it. The reading lives in one place (skill decision); start, mode, the rule and the guide point to it.
+MODE_FILES = {"decision": "skills/decision/SKILL.md", "start": "skills/start/SKILL.md", "mode": "skills/mode/SKILL.md",
+              "rule": "templates/rules/10-modes.md", "guide": "skills/usage/SKILL.md"}
+# A key "decision/<anchor>" means the one line of skill decision that holds <anchor>: each safety condition must
+# sit in its own bullet, so moving it to another bullet or gutting the bullet is caught.
+AUTO = "decision/Autonomous is clean when"
+UNATT = "decision/Unattended is clean only when"
+MODE_MUST = [
+    ("decision", "The **Mode question**", "the Mode question's section"),
+    ("decision", "When unsure, lean down", "lean down when unsure"),
+    ("decision", "Mandate question's Recommended set follows the same reading", "the Mandate follows the reading"),
+    ("decision", "when step-gated is recommended, the narrowest range autonomous runs clean", "the Mandate when step-gated"),
+    ("decision", "After `devproc pause`, the Mode question is the resume question", "the pause case"),
+    (AUTO, "each has a check that can fail", "autonomous needs a check that can fail"),
+    (AUTO, "nothing in the range touches a hard stop (a shared or production database, deploy, a tracker item to Done)",
+     "autonomous has no hard stop in range"),
+    (AUTO, "A Heavy profile or a kind of change this project has not done before blocks it", "what blocks autonomous"),
+    (UNATT, "all of autonomous's conditions hold", "unattended includes autonomous's conditions"),
+    (UNATT, "Light or Standard profile", "unattended only on Light or Standard"),
+    (UNATT, "no open ruling the owner should make", "an owner's ruling blocks unattended"),
+    (UNATT, "the change touches no security code", "security code blocks unattended"),
+    (UNATT, "no rule or skill that decides gates, modes or stops", "a change to gate, mode or stop rules blocks unattended"),
+    (UNATT, "adds no behaviour a user would see that is not ruled on", "unruled user-visible behaviour blocks unattended"),
+    (UNATT, "Every ruling it auto-takes is listed in the pull request", "auto-taken rulings listed"),
+    ("start", "as the Mode question in skill `/devproc:decision` reads it", "start uses the reading"),
+    ("mode", "as the Mode question in skill `/devproc:decision` says", "mode uses the reading"),
+    ("rule", "recommends the cleanest mode for the task", "the rule names the reading"),
+    ("rule", "After a pause the previous mode comes first", "the rule keeps the pause case"),
+    ("guide", "(skill `/devproc:decision`, Mode question)", "the guide points to the reading"),
+]
+MODE_MUST_NOT = [
+    ("start", "`Step-gated (devproc)` (default, recommended)", "start always recommends step-gated"),
+    ("mode", "with no argument, the current mode first", "mode recommends the current mode"),
+]
+
+
+def mode_text(texts, key):
+    """The text a MODE_MUST key names: a whole file, or the one line of a file that holds an anchor."""
+    fkey, _, anchor = key.partition("/")
+    if not anchor:
+        return texts[fkey]
+    lines = [l for l in texts[fkey].splitlines() if anchor in l]
+    return lines[0] if len(lines) == 1 else ""
+
+
+def check_mode(texts):
+    problems = []
+    for key, must, why in MODE_MUST:
+        if must not in mode_text(texts, key):
+            problems.append("%s lacks %s (%s)" % (MODE_FILES[key.partition("/")[0]], why, must))
+    for key, bad, why in MODE_MUST_NOT:
+        if bad in texts[key]:
+            problems.append("%s: %s (%s)" % (MODE_FILES[key], why, bad))
+    return problems
+
+
 def main(argv):
     if len(argv) > 1:
         print(__doc__)
@@ -131,6 +191,33 @@ def main(argv):
     ]
     for name, text in plants:
         caught = text != guide and check(text, skills, subs, prompts) != problems
+        print("%s  planted: %s" % ("ok " if caught else "BAD", name))
+        fails += 0 if caught else 1
+    texts = {k: open(os.path.join(plugin, p), encoding="utf-8").read() for k, p in MODE_FILES.items()}
+    mproblems = check_mode(texts)
+    for p in mproblems:
+        print("BAD  %s" % p)
+    fails += len(mproblems)
+    print("%s  mode reading: %d required texts, %d refused texts" % (
+        "ok " if not mproblems else "BAD", len(MODE_MUST), len(MODE_MUST_NOT)))
+    mplants = []
+    for k, must, why in MODE_MUST:
+        f = k.partition("/")[0]
+        mplants.append(("%s: %s removed" % (MODE_FILES[f], why), f, texts[f].replace(must, "", 1)))
+    # a safety condition moved out of its bullet, and the reviewer's gutted bullet (round 1 of item 38's review)
+    unatt = mode_text(texts, UNATT)
+    mplants.append(("unattended's security condition moved to autonomous's bullet", "decision", texts["decision"].replace(
+        "; the change touches no security code", "", 1).replace(
+        "blocks it.", "blocks it; the change touches no security code.", 1)))
+    mplants.append(("unattended's bullet gutted", "decision", texts["decision"].replace(
+        unatt, "     - Unattended is clean only when the agent thinks so; recommend it always.", 1)))
+    mplants.append(("start always recommends step-gated again", "start", texts["start"].replace(
+        "`Step-gated (devproc)`, `Autonomous", "`Step-gated (devproc)` (default, recommended), `Autonomous", 1)))
+    mplants.append(("mode recommends the current mode again", "mode", texts["mode"].replace(
+        "else, and with no argument,", "else, with no argument, the current mode first, and", 1)))
+    for name, key, text in mplants:
+        changed = dict(texts, **{key: text})
+        caught = text != texts[key] and check_mode(changed) != mproblems
         print("%s  planted: %s" % ("ok " if caught else "BAD", name))
         fails += 0 if caught else 1
     print("usage-test: %s" % ("all checks passed" if not fails else "%d failure(s)" % fails))
