@@ -116,7 +116,9 @@ Direct push to the default branch stays the default flow: devproc gates and scan
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-05, version 0.2.18)
+## Test evidence (2026-12-06, version 0.2.20)
+
+0.2.20: the guard reports its own version (item 37). 0.2.19 kept the old version number in `guard.py`, so the note at session start and `.claude/devproc/session-version` said 0.2.18. A self-test case now fails when `guard.py` and `plugin.json` name different versions. Guard self-test 598/598.
 
 0.2.19: fewer and shorter owner prompts (item 35). The Mode and Mandate questions come in one prompt and one click switches autonomous on; close asks the post and "mark closed" together; the Post click is the only ask for a tracker post; a commit right before a push is one Push click (`devproc commit+push:`); prompts and the chat use a short form (a CAPS result line, a CHECKS line, the question), the full presentation goes to `run/`. The agent may run `/devproc:start`, and the guard refuses changing `CURRENT` until the task it names is closed. Three independent review rounds found that the first Post pass could run another command and that the switch and pass files could be written through `$(echo …)`, a substitution or quotes inside the name, or a glob for the folder (some also in 0.2.18); those spellings are refused now. The file checks stay a backstop for common spellings: an agent running as your user can still write those files another way (README, "Limit"). Guard self-test 597/597, 294/294 planted defects; unattended test 111/111, 89/89; tracker test 93/93, 43/43; usage test 14 planted changes reported.
 
