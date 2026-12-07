@@ -862,6 +862,8 @@ def privacy_cases(tmp, remote, me):
             ("cat AUTONOMOUS passes", bash("cat .claude/devproc/AUTONOMOUS", pp), N, None),
             ("devproc pause passes", sw("devproc pause 'a red test'", pp), N, None),
             ("devproc status passes", sw("devproc status", pp), N, None),
+            ("devproc gate passes (item 43)", sw("devproc gate 'commit 1a2b: verify clean'", pp), N, None),
+            ("devproc gates (another subcommand): deny", sw("devproc gates x", pp), D, "only the owner"),
             ("devproc on: deny", sw("devproc on", pp), D, "only the owner"),
             ("devproc --hook: deny", sw("devproc --hook", pp), D, "only the owner"),
             ("python -m unattended --hook: deny", sw("PYTHONPATH=plugin/scripts python3 -m unattended --hook", pp), D,
@@ -1290,7 +1292,100 @@ def privacy_cli(tmp, pushed, untracked):
     subprocess.run(["git", "init", "-q", "--object-format=sha256"], cwd=sha256, env=ENV, check=True,
                    capture_output=True)
     write(os.path.join(sha256, "a.txt"), "x\n")
-    return [("scan-text hit", ["--scan-text", t], 1, None),
+    # item 43 (D-02): the times in DECISIONS.md come from `date -Iseconds`, never typed. D-03: a task made from
+    # 0.2.23's template (date column "date-time") is checked from the top of Gates; an older task (column "date")
+    # from its first Gates line in 0.2.23's form on, and its rows not at all. Each red case names the problem it must
+    # report, so a case red for another reason (a crash, the by-hand rule) does not count.
+    col = "date-time (`date -Iseconds`)"
+    head = ("# Decisions: t\n\n## Expected changes\nx\n\n| what | change | reason | approved by | " + col + " |\n"
+            "|---|---|---|---|---|\n%s\n## Rulings\n\n### D-01 (2026-12-07): x\n\n## Gates\nOne line per gate.\n%s")
+    good_row = "| a | b | c | owner | 2026-12-07T10:49:01+07:00 |\n| a | b | c | owner | (no time recorded) |\n"
+    old_row = "| a | b | c | owner | 2026-12-06 |\n"
+    # an older task's lines from before 0.2.23 (typed, no time): not checked
+    old_gates = "- 2026-12-06 typed\n- (no time recorded) Unit 1: \"Run\"\n- 2026-12-07T10:49:21+07:00 Next: \"Go\"\n"
+    new_line = ("- 2026-12-07T10:50:00+07:00 Next: \"Go\" (asked: Go?; the owner's answer, recorded by the hook)\n")
+    pause_line = ("- 2026-12-07T10:53:00+07:00 paused by the agent (was autonomous): x (written by the agent: devproc "
+                  "pause)\n")
+    pre = new_line
+    mk = " (written by the agent: devproc gate)\n"
+    bad = "- 2026-12-06T18:07:xx Mode"
+    notime, hand, rowmsg = "without a full date-time", "written by hand", "Expected-changes row's date"
+    badmsg = "18:07:xx Mode"  # that line itself is reported
+    filler = ("- 2026-12-07T10:49:21+07:00 Unit" + mk) * 60
+    old_task = ("old table", "old task, hand after new", "old task, paused first")  # their column says "date"
+    decs = {"good": (good_row, pre + "- 2026-12-07T10:51:00+07:00 commit 1a2b" + mk, ""),
+            # review round 3: a new task is checked from its first Gates line, before any click line; a list line
+            # in another form is red; an amend counts only as a whole, timed, marked Gates line
+            "hand line first": (good_row, "- 2026-12-07T10:49:21+07:00 Unit 2: auto-taken go\n" + pre, hand),
+            "star line": (good_row, pre + "* 2026-12-07T10:49:21+07:00 x" + mk, "not in the `- ` form"),
+            # review round 4: any other non-blank line in Gates is red too; a hook marker must end the line
+            "numbered line": (good_row, pre + "1. 2026-12-07 Commit: go\n", "not in the `- ` form"),
+            "plain line": (good_row, pre + "2026-12-07 Commit: go\n", "not in the `- ` form"),
+            "quoted line": (good_row, pre + "> - 2026-12-07 Commit: go\n", "not in the `- ` form"),
+            "table line": (good_row, pre + "| 2026-12-07 | Commit | go |\n", "not in the `- ` form"),
+            "hook marker inside": (good_row, pre + "- 2026-12-07T10:50:00+07:00 Commit: \"go\" (recorded by the hook) "
+                                   "extra\n", hand),
+            "old task, hand after new": (good_row, old_gates + new_line + "- 2026-12-07T10:50:00+07:00 Next\n", hand),
+            "old task, paused first": (good_row, old_gates + pause_line + "- 2026-12-07T10:54:00+07:00 Next\n", hand),
+            "amend outside Gates": (good_row, pre + bad + mk + "\n## Notes\n- 2026-12-07T10:52:00+07:00 amends line "
+                                    "{BAD}: x" + mk, badmsg),
+            "amend without a time": (good_row, pre + bad + mk + "- amends line {BAD}: x" + mk, badmsg),
+            "amend mentioned": (good_row, pre + bad + mk + "- 2026-12-07T10:52:00+07:00 commit; amends line {BAD}: x"
+                                + mk, badmsg),
+            "amend span 50": (good_row, pre + filler + bad + mk + "- 2026-12-07T10:52:00+07:00 amends lines "
+                              "{A50}-{BAD}: x" + mk, ""),
+            "amend span 51": (good_row, pre + filler + bad + mk + "- 2026-12-07T10:52:00+07:00 amends lines "
+                              "{A51}-{BAD}: x" + mk, badmsg),
+            "partial": (good_row, pre + bad + mk, notime),
+            "date only": (good_row, pre + "- 2026-12-06 amended" + mk, notime),
+            "no offset": (good_row, pre + "- 2026-12-07T10:49:21 Next" + mk, notime),
+            "future": (good_row, pre + "- 2099-01-01T00:00:00+07:00 Next" + mk, "a time in the future"),
+            "not a date": (good_row, pre + "- 2026-13-45T10:49:21+07:00 Next" + mk, "not a real date-time"),
+            "hand after new": (good_row, pre + "- 2026-12-07T10:50:00+07:00 Next: \"Go\"\n", hand),
+            "no time after new": (good_row, pre + "- (no time recorded) Next" + mk, notime),
+            "row date only": (good_row + old_row, pre, rowmsg),
+            "row typed": (good_row + "| a | b | c | owner | 10:43 |\n", pre, rowmsg),
+            "old table": (good_row + old_row, old_gates + new_line, ""),  # column "date": D-03
+            # review round 1: an amend line accounts for a bad one; the date column by its name; an escaped pipe
+            "amended": (good_row + old_row, pre + bad + "\n- 2026-12-07T10:52:00+07:00 amends line {ROW}: typed" + mk
+                        + "- 2026-12-07T10:52:01+07:00 amends lines {BAD}-{BAD}: typed" + mk, ""),
+            "amend by hand": (good_row, pre + bad + mk + "- 2026-12-07T10:52:00+07:00 amends line {BAD}: x\n", badmsg),
+            "pipe in a cell": ("| a \\| b | c | d | owner | 2026-12-07T10:49:01+07:00 |\n", pre, ""),
+            "column after date": (None, pre, ""),
+            "column after date, typed": (good_row + old_row, pre, rowmsg),
+            # review round 2: `devproc pause` writes its own marked line; an amend names only earlier lines, at
+            # most 50 in one range
+            "paused after new": (good_row, pre + pause_line, ""),
+            "amend forward": (good_row, pre + "- 2026-12-07T10:52:00+07:00 amends line {BAD}: x" + mk + bad + mk,
+                              badmsg),
+            "amend self": (good_row, pre + "- 2026-12-06 amends line {SELF}: x" + mk, notime)}
+    for k, (rows, gates, _) in decs.items():
+        text = head % (rows or good_row, gates)
+        if k.startswith("column after date"):  # a table whose date column is not the last one
+            text = text.replace("| approved by | %s |" % col, "| approved by | %s | note |" % col).replace(
+                "|---|---|---|---|---|", "|---|---|---|---|---|---|").replace(
+                "| owner | 2026-12-07T10:49:01+07:00 |", "| owner | 2026-12-07T10:49:01+07:00 | 2026 |").replace(
+                "| owner | (no time recorded) |", "| owner | (no time recorded) | x |").replace(
+                "| owner | 2026-12-06 |", "| owner | 2026-12-06 | 2026-12-07T10:49:01+07:00 |")
+        if k in old_task:
+            text = text.replace(col, "date")
+        ls = text.splitlines()  # the amend lines name the lines they account for, by number (append-only file)
+        if "{ROW}" in text:
+            text = text.replace("{ROW}", str(1 + next(i for i, ln in enumerate(ls) if ln.endswith("| 2026-12-06 |"))))
+        if "{BAD}" in text:
+            at = 1 + next(i for i, ln in enumerate(ls) if ln.startswith(bad))
+            text = text.replace("{BAD}", str(at)).replace("{A50}", str(at - 49)).replace("{A51}", str(at - 50))
+        if "{SELF}" in text:
+            text = text.replace("{SELF}", str(1 + next(i for i, ln in enumerate(ls) if "{SELF}" in ln)))
+        write(os.path.join(tmp, "decisions", k.replace(" ", "-") + ".md"), text)
+    dcases = [("decision times: %s" % k, ["--check-decisions", os.path.join(tmp, "decisions", k.replace(" ", "-")
+                                                                            + ".md")], (1 if need else 0, need), None)
+              for k, (_, _, need) in decs.items()]
+    write(os.path.join(tmp, "decisions", "no-gates.md"), "# Decisions: t\n\n## Rulings\n\n- 2026-12-06 x\n")
+    dcases.append(("decision times: no Gates section", ["--check-decisions", os.path.join(tmp, "decisions",
+                                                                                         "no-gates.md")], 0, None))
+    dcases.append(("decision times: missing file", ["--check-decisions", os.path.join(tmp, "nope.md")], 2, None))
+    return dcases + [("scan-text hit", ["--scan-text", t], 1, None),
             ("scan-text clean", ["--scan-text", ok], 0, None),
             ("scan-text stdin", ["--scan-text", "-"], 1, "owner " + PRIV + "\n"),
             ("scan-text missing file", ["--scan-text", os.path.join(tmp, "nope")], 2, None),
@@ -1543,9 +1638,11 @@ def run():
     print("%s  %-26s secret not echoed in deny reason" % ("ok " if ok else "BAD", "deny reason"))
     stop(ok)
     for label, args, want, inp in privacy_cli(tmp, two, untracked):
+        want, need = want if isinstance(want, tuple) else (want, "")  # need: a text the output must hold
         r = subprocess.run([sys.executable, "-I", GUARD] + args, capture_output=True, text=True,
                            env=ENV, input=inp, timeout=60)
-        ok = r.returncode == want and not any(x in r.stdout for x in (PRIV, SESS_ID, EMAIL, LOCAL_PRIV))
+        ok = (r.returncode == want and not any(x in r.stdout for x in (PRIV, SESS_ID, EMAIL, LOCAL_PRIV))
+              and need in r.stdout and "Traceback" not in r.stderr)
         bad += not ok
         extra += 1
         print("%s  %-26s want=exit%d got=exit%d %s" % ("ok " if ok else "BAD", label, want, r.returncode,

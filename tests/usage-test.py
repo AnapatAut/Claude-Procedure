@@ -94,7 +94,8 @@ def check(guide, skills, subs, prompts):
 # item 38: the Mode question recommends the cleanest mode for the task and says whether autonomous and unattended
 # are clean for it. The reading lives in one place (skill decision); start, mode, the rule and the guide point to it.
 MODE_FILES = {"decision": "skills/decision/SKILL.md", "start": "skills/start/SKILL.md", "mode": "skills/mode/SKILL.md",
-              "rule": "templates/rules/10-modes.md", "guide": "skills/usage/SKILL.md"}
+              "rule": "templates/rules/10-modes.md", "guide": "skills/usage/SKILL.md",
+              "verify": "skills/verify/SKILL.md", "rule30": "templates/rules/30-work.md"}
 # A key "decision/<anchor>" means the one line of skill decision that holds <anchor>: each safety condition must
 # sit in its own bullet, so moving it to another bullet or gutting the bullet is caught.
 AUTO = "decision/Autonomous is clean when"
@@ -138,6 +139,15 @@ MODE_MUST = [
      "the rule: ship --merge, no force"),
     ("guide", "[--merge] [--release V --notes N]", "the guide names ship's end options"),
     ("guide", "The Mode question is asked once per task", "the guide: Mode asked once"),
+    # item 43: times from the clock, never typed
+    ("decision", "the hook writes its line itself for every answered choice prompt", "decision: the hook writes gates"),
+    ("decision", "a note) goes in with `devproc gate", "decision: devproc gate for a gate with no click"),
+    ("decision", "never type a time", "decision: never type a time"),
+    ("decision", "the date-time `date -Iseconds` prints in the same step", "decision: Expected dates from the clock"),
+    ("verify", "--check-decisions <task's DECISIONS.md>", "verify runs the decision-time check"),
+    ("verify", "recorded as the check `decision-times`", "verify records decision-times"),
+    ("rule30", "Times are never typed", "rule 30: times never typed"),
+    ("guide", '`devproc gate "<text>"`', "the guide names devproc gate"),
 ]
 MODE_MUST_NOT = [
     ("start", "`Step-gated (devproc)` (default, recommended)", "start always recommends step-gated"),

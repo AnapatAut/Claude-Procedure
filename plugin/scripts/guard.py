@@ -36,6 +36,7 @@ CLI (used by skills and the self-test):
   exit codes for scans: 0 clean, 1 hit, 2 scan could not run. A hit names the check and
   where it is, never the matched text.
 """
+import datetime
 import fnmatch
 import hashlib
 import json
@@ -50,7 +51,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.22"
+VERSION = "0.2.23"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -1471,7 +1472,7 @@ MANDATE_WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 MANDATE_PROGS = ("devproc", "devproc-unattended", "unattended.py")
 # the command's subcommands the agent may run: status reads; pause only switches down (to step-gated); push, pr
 # and ship only in the exact form mandate_cmd checks
-MANDATE_AGENT_SUBS = ("status", "pause", "push", "pr", "ship")
+MANDATE_AGENT_SUBS = ("status", "pause", "push", "pr", "ship", "gate")
 # the owner's switch files in .claude/devproc/: unattended and autonomous mode, the record of a pause, and the
 # one-time pass for a push the owner clicked (item 25)
 SWITCH_FILES = ("UNATTENDED", "AUTONOMOUS", "PAUSED", "PUSHPASS", "POSTPASS")
@@ -1496,8 +1497,8 @@ OWN_SWITCHES = {name: os.path.realpath(os.path.join(os.path.dirname(os.path.absp
                 for name in ("devproc", "devproc-unattended")}
 MANDATE_DENY = ("devproc (modes): only the owner switches autonomous or unattended mode on, by picking it in a "
                 "choice prompt with the header Mode (/devproc:mode). The agent may read the state (devproc status), "
-                "switch the task down to step-gated (devproc pause \"<reason>\"), and use `devproc ship`, `push` "
-                "and `pr`, but not write, move or remove .claude/devproc/UNATTENDED, AUTONOMOUS, PAUSED, PUSHPASS "
+                "switch the task down to step-gated (devproc pause \"<reason>\"), write a gate line (devproc gate "
+                "\"<text>\"), and use `devproc ship`, `push` and `pr`, but not write, move or remove .claude/devproc/UNATTENDED, AUTONOMOUS, PAUSED, PUSHPASS "
                 "or POSTPASS (the owner's push and post passes), or run any other subcommand or the hook.")
 
 
@@ -2586,8 +2587,120 @@ def cli_text(path):
     return 0
 
 
+ISO_TIME = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:\d{2}|Z)"
+GATE_TIME = re.compile(r"^- (?:(%s)|\(no time recorded\))(?:\s|$)" % ISO_TIME)
+ROW_TIME = re.compile(r"^(?:(%s)|\(no time recorded\))(?:\s|$)" % ISO_TIME)
+# lines only 0.2.23 writes: from the first of them on, every Gates line must be the hook's or `devproc gate`'s
+NEW_GATE = re.compile(r"; the owner's answer, recorded by the hook\)$|\(written by the agent: devproc (?:gate|pause)\)$")
+MADE_GATE = re.compile(r"recorded by the hook(?:; .*)?\)$|\(written by the agent: devproc (?:gate|pause)\)$")
+# a Gates line `devproc gate "amends line 38: ..."` (or "amends lines 10-14: ...") wrote: the lines it names are
+# accounted for (append-only); only earlier lines, and at most AMENDS_SPAN of them in one range
+AMEND_LINE = re.compile(r"^- %s amends lines? (\d+)(?:-(\d+))?: .*\(written by the agent: devproc gate\)$" % ISO_TIME)
+AMENDS_SPAN = 50
+GATES_NOTE = "One line per "  # the template's own description line under "## Gates"
+
+
+def check_decisions(path):
+    """Item 43 (D-02, D-03): in a task made from 0.2.23's template (its Expected-changes date column says
+    "date-time"), every Gates line; in an older task, the Gates lines from the first one in 0.2.23's form on. Each
+    must be a "- " line (any other non-blank line but the template's "One line per ..." is red) that starts with a full date-time with offset (as `date -Iseconds` prints it), be written by
+    the hook, by `devproc gate` or by `devproc pause` (never by hand), and not be later than now. In 0.2.23's table,
+    every Expected-changes row's date is such a date-time or "(no time recorded)", and not later than now; an older
+    table is not checked. An earlier line named by a later Gates line `devproc gate "amends line N: ..."` wrote is
+    accounted for (the file is append-only). Returns the problems, one line each; raises OSError when the file
+    cannot be read."""
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    amended, sec = set(), ""
+    for k, line in enumerate(lines, 1):
+        if line.startswith("## "):
+            sec = line[3:].strip().lower()
+            continue
+        m = AMEND_LINE.match(line) if sec.startswith("gates") else None
+        if m:
+            a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+            if a <= b < k and b - a < AMENDS_SPAN:  # an earlier line, never itself, a later one or a huge range
+                amended.update(range(a, b + 1))
+    problems, section, row, date_col, strict, new_table = [], "", 0, -1, False, False
+    now = datetime.datetime.now().astimezone()
+
+    def future(stamp, where):
+        if not stamp:
+            return
+        try:
+            t = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        except ValueError:
+            problems.append("%s: not a real date-time: %s" % (where, stamp))
+            return
+        if t.tzinfo is None:  # never a crash: the offset itself is the time pattern's check
+            t = t.astimezone()
+        if t > now + datetime.timedelta(minutes=1):
+            problems.append("%s: a time in the future: %s" % (where, stamp))
+
+    def cells_of(line):  # a cell may hold an escaped pipe
+        return [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+    for n, line in enumerate(lines, 1):
+        if line.startswith("## "):
+            section, row = line[3:].strip().lower(), 0
+            # a task made from 0.2.23's template: every Gates line is checked, from the top (the table comes first)
+            strict = strict or (section.startswith("gates") and new_table)
+            continue
+        where = "%s:%d" % (os.path.basename(path), n)
+        if section.startswith("gates") and line.strip():
+            strict = strict or bool(NEW_GATE.search(line))
+            if not strict or n in amended:  # D-03: an older task's lines before 0.2.23's first one are not checked
+                continue
+            if not line.startswith("- "):  # a numbered, quoted, table, plain or other list line: never a gate line
+                if not line.startswith(GATES_NOTE):
+                    problems.append("%s: a line in Gates not in the `- ` form `devproc gate` writes: %s"
+                                    % (where, line[:80]))
+                continue
+            m = GATE_TIME.match(line)
+            if not m or not m.group(1):
+                problems.append("%s: a gate line without a full date-time from `date -Iseconds`: %s"
+                                % (where, line[:80]))
+            elif not MADE_GATE.search(line):
+                problems.append("%s: a gate line written by hand (write it with `devproc gate`): %s"
+                                % (where, line[:80]))
+            else:
+                future(m.group(1), where)
+        elif section.startswith("expected changes") and line.startswith("|"):
+            row += 1
+            cells = cells_of(line)
+            if row == 1:  # the header: the column whose name starts with "date"
+                date_col = next((k for k, c in enumerate(cells) if c.lower().startswith("date")), len(cells) - 1)
+                # D-03: only the 0.2.23 table, whose column says "date-time"; an older "date" column is not checked
+                new_table = 0 <= date_col < len(cells) and cells[date_col].lower().startswith("date-time")
+                continue
+            if row == 2 or n in amended or not new_table:  # its |---| line, a row a later gate line accounts for
+                continue
+            cell = cells[date_col] if 0 <= date_col < len(cells) else ""
+            m = ROW_TIME.match(cell)
+            if not m:
+                problems.append("%s: an Expected-changes row's date is not a full date-time from "
+                                "`date -Iseconds`: %s" % (where, cell[:60]))
+            elif m.group(1):
+                future(m.group(1), where)
+    return problems
+
+
+def cli_decisions(path):
+    try:
+        problems = check_decisions(path)
+    except (OSError, UnicodeDecodeError) as e:
+        print("devproc: DECISIONS.md could NOT be read: %s" % e)
+        return 2
+    for p in problems:
+        print("BAD  %s" % p)
+    print("devproc decision times: %s" % ("%d problem(s)" % len(problems) if problems else "clean"))
+    return 1 if problems else 0
+
+
 if __name__ == "__main__":
     a = sys.argv[1:]
+    if len(a) == 2 and a[0] == "--check-decisions":  # /devproc:verify: item 43
+        sys.exit(cli_decisions(a[1]))
     if a[:1] == ["--version"]:
         print(VERSION); sys.exit(0)
     if a == ["--session-start"]:  # the SessionStart hook: a note when another PermissionRequest hook is registered,
@@ -2616,7 +2729,8 @@ if __name__ == "__main__":
         sys.exit(0)
     if a:
         sys.stderr.write("usage: guard.py [--version | --scan-worktree DIR | --scan-unpushed DIR | "
-                         "--scan-history DIR | --scan-text FILE | --tree-state DIR | --foreign-permission-hooks DIR "
+                         "--scan-history DIR | --scan-text FILE | --tree-state DIR | --check-decisions FILE | "
+                         "--foreign-permission-hooks DIR "
                          "| --session-start]\n"
                          "  with no arguments it runs as the PreToolUse hook: one event (JSON) on stdin\n")
         sys.exit(2)

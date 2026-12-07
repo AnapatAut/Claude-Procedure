@@ -4,6 +4,8 @@ the task branch and open its PR.
 
     devproc status                           (the mode of the current task, and who switched it on, when)
     devproc pause "<reason>"                 (from autonomous or unattended straight to step-gated; never up)
+    devproc gate "<text>"                    (a gate line in the current task's DECISIONS.md, with the clock's
+                                              time: for gates the agent records, never typed times; item 43)
     devproc push [--dry-run]                 (push the task branch to origin's recorded push URL)
     devproc pr --title T --body-file F [--base B] [--draft] [--dry-run]
                                              (open the task branch's pull request on origin's recorded repo)
@@ -650,13 +652,80 @@ def now():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+WRITTEN = []  # the gate lines this process wrote: the hook records a click only once (item 43)
+
+
 def gate_line(root, task, text):
-    """Append a gate line to the task's DECISIONS.md (best effort: the switch files are what counts)."""
+    """Append a gate line to the task's DECISIONS.md (best effort: the switch files are what counts). The time is
+    the clock's, never typed (item 43, rule M-06)."""
+    path = os.path.join(root, ".claude", "devproc", "tasks", task, "DECISIONS.md")
     try:
-        with open(os.path.join(root, ".claude", "devproc", "tasks", task, "DECISIONS.md"), "a", encoding="utf-8") as f:
-            f.write("- %s %s\n" % (now(), text))
+        with open(path, "a+", encoding="utf-8") as f:
+            f.seek(0, os.SEEK_END)
+            ends_open = False
+            if f.tell():  # a file that does not end with a newline: start a line of its own
+                with open(path, "rb") as r:
+                    r.seek(-1, os.SEEK_END)
+                    ends_open = r.read(1) != b"\n"
+            f.write("%s- %s %s\n" % ("\n" if ends_open else "", now(), " ".join(text.split())))
+        WRITTEN.append(text)
     except OSError:
         pass
+
+
+def agent_gate(root, text, dry=False):
+    """`devproc gate "<text>"`: a gate line the agent writes (an auto-taken gate, a commit, a note), with the
+    clock's time; it says it is the agent's. The check below only keeps a slip from looking like the owner's click:
+    the agent can edit DECISIONS.md anyway, so it is no tamper guard (item 43)."""
+    task = open_task(root)
+    t = one_line(text, 500)
+    if not t:
+        raise Refused("the gate text is empty")
+    if re.search(r"(?i)recorded\s*by\s*the\s*hook|the\s*owner['’]s\s*(?:\S+\s+)?answer", t):
+        raise Refused("a gate line the agent writes cannot read as the owner's answer recorded by the hook")
+    if dry:
+        return "devproc: would write to task %s's DECISIONS.md: %s (written by the agent: devproc gate)" % (task, t)
+    before = len(WRITTEN)
+    gate_line(root, task, "%s (written by the agent: devproc gate)" % t)
+    if len(WRITTEN) == before:
+        raise Refused("DECISIONS.md of task %s could not be written" % task)
+    return "devproc: gate line written to task %s's DECISIONS.md" % task
+
+
+def one_line(text, limit):
+    t = " ".join(str(text).split())
+    return t[:limit] + ("..." if len(t) > limit else "")
+
+
+def click_line(q, answer):
+    """The gate line for one answered question (item 43, D-01): its header, the answer quoted (a typed one says so)
+    and the question's last line, which is the question itself in devproc's prompt format."""
+    labels = {re.sub(r"\s*\(Recommended\)\s*$", "", o.get("label") or "").strip()
+              for o in (q.get("options") or []) if isinstance(o, dict)}
+    picked = re.sub(r"\s*\(Recommended\)\s*$", "", answer.strip())
+    # a multiSelect answer is the picked labels joined with ", "
+    parts = [re.sub(r"\s*\(Recommended\)\s*$", "", p.strip()) for p in picked.split(", ")]
+    offered = picked in labels or (bool(q.get("multiSelect")) and all(p in labels for p in parts))
+    lines = [ln for ln in str(q.get("question") or "").splitlines() if ln.strip()]
+    asked = one_line(lines[-1], 160) if lines else ""
+    return "%s: %s%s (asked: %s; the owner's answer, recorded by the hook)" % (
+        one_line(q.get("header") or "question", 40), "" if offered else "typed: ",
+        json.dumps(one_line(answer, 200), ensure_ascii=False), asked)
+
+
+def record_clicks(root, questions, answers):
+    """Write a gate line for each answered question while a task is open (item 43, D-01). Returns how many."""
+    try:
+        task = open_task(root)
+    except Refused:
+        return 0
+    n = 0
+    for q in questions:
+        a = answers.get(q.get("question")) if isinstance(q, dict) else None
+        if isinstance(a, str) and a.strip():
+            gate_line(root, task, click_line(q, a))
+            n += 1
+    return n
 
 
 def set_mode(root, mode, cwd, by):
@@ -725,7 +794,8 @@ def pause(root, reason):
         f.write("\n")
     os.replace(path + ".tmp", path)
     set_mode_line(root, task, "step-gated  (paused by the agent at %s, was %s)" % (now(), previous))
-    gate_line(root, task, "paused by the agent (was %s): %s" % (previous, " ".join(reason.split())[:500]))
+    gate_line(root, task, "paused by the agent (was %s): %s (written by the agent: devproc pause)"
+              % (previous, " ".join(reason.split())[:500]))
     return ("devproc: task %s paused: %s mode is off, every step now asks the owner. Tell the owner why. Once the "
             "issue is settled, ask the Mode question once (header Mode, the three labels, \"%s\" first and marked "
             "Recommended; \"Step-gated (devproc)\" means stay step-gated); "
@@ -930,13 +1000,22 @@ def hook(raw):
     mandates = [answers.get(q.get("question")) for q in mandate_qs]
     posts = [(q, answers.get(q.get("question"))) for q in questions
              if isinstance(q, dict) and q.get("header") == POST_HEADER]
-    if not given and not pushes and not mandates and not posts:  # most choice prompts: no git call at all
-        return 0
-    picked = [label_mode(a) for a in given if label_mode(a)]
+    # the lines each kind of question writes itself when its switch or pass is recorded
+    special = {HEADER: ("mode:",), MANDATE_HEADER: ("mandate:",), PUSH_HEADER: ("push:", "commit+push:"),
+               POST_HEADER: ("post:",)}
     cwd = ev.get("cwd") or os.getcwd()
-    root = devproc_root(cwd)
+    try:  # this runs on every choice prompt now: git missing or slow never breaks one
+        root = devproc_root(cwd)
+    except (OSError, subprocess.SubprocessError):
+        return 0
     if root is None:
         return 0
+    # item 43 (D-01): every other answered question gets its gate line, with the clock's time
+    record_clicks(root, [q for q in questions if isinstance(q, dict) and q.get("header") not in special], answers)
+    if not given and not pushes and not mandates and not posts:
+        return 0
+    before = len(WRITTEN)
+    picked = [label_mode(a) for a in given if label_mode(a)]
     if not given:
         note = ("devproc: a Mandate answer counts only with the Mode question in the same prompt: nothing was "
                 "recorded." if mandates else None)
@@ -974,6 +1053,10 @@ def hook(raw):
                     % (picked[0], e))
     notes = (([note] if note else []) + ([push_note(root, cwd, pushes)] if pushes else [])
              + ([post_note(root, posts)] if posts else []))
+    # a question whose switch or pass was not recorded still gets its line (review round 1: one per question)
+    own = WRITTEN[before:]
+    record_clicks(root, [q for q in questions if isinstance(q, dict) and q.get("header") in special
+                         and not any(t.startswith(special[q.get("header")]) for t in own)], answers)
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(notes)}}))
     return 0
 
@@ -983,8 +1066,8 @@ def main(argv):
         return hook(sys.stdin.read())
     dry = "--dry-run" in argv
     argv = [a for a in argv if a != "--dry-run"]
-    if (not argv or argv[0] not in ("status", "pause", "push", "pr", "ship")
-            or (argv[0] in ("status", "push") and len(argv) != 1) or (argv[0] == "pause" and len(argv) != 2)):
+    if (not argv or argv[0] not in ("status", "pause", "push", "pr", "ship", "gate")
+            or (argv[0] in ("status", "push") and len(argv) != 1) or (argv[0] in ("pause", "gate") and len(argv) != 2)):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         if argv[:1] in (["on"], ["off"]):
             print("devproc: on and off were removed in 0.2.16: the owner sets the mode with /devproc:mode",
@@ -1004,6 +1087,8 @@ def main(argv):
             return 1 if ship(root, cwd, argv[1:], dry) else 0
         elif argv[0] == "pause":
             print(pause(root, argv[1]))
+        elif argv[0] == "gate":
+            print(agent_gate(root, argv[1], dry))
         else:
             print(mode_status(root))
     except Refused as e:

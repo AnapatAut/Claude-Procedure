@@ -7,6 +7,7 @@ Exit 0 = every case passed (or every mutant was caught); 1 = a case failed or a 
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,21 +31,23 @@ MUTANTS = [
     ("no origin accepted", "    if not common or len(urls) != 1:\n", "    if False:\n"),
     ("deploy branch accepted", '"develop", "dev", "trunk", ', ""),
     ("push destination not the task branch", '"HEAD:refs/heads/" + m["branch"]], cwd, dry)', '"HEAD:refs/heads/main"], cwd, dry)'),
-    ("push follows tags", '["git", "push", "--no-follow-tags", ', '["git", "push", '),
+    ("push follows tags", '["git", "push", "--no-follow-tags", "--recurse-submodules=no", m["pushurl"],\n              "HEAD:',
+     '["git", "push", "--recurse-submodules=no", m["pushurl"],\n              "HEAD:'),
     ("push keeps GIT_* variables", "    return subprocess.run(cmd, cwd=cwd, env=clean_env()).returncode", "    return subprocess.run(cmd, cwd=cwd).returncode"),
     ("config change not checked", "    if fingerprint(cwd) != m.get(\"fingerprint\"):\n", "    if False:\n"),
     ("hooks not in the fingerprint", "            if name.endswith(\".sample\") or not os.path.isfile(p):", "            if True:"),
     ("only one push URL not required", "    if not common or len(urls) != 1:", "    if not common or not urls:"),
     ("pr repo not passed", '["gh", "pr", "create", "--repo", m["ghrepo"], ', '["gh", "pr", "create", '),
     ("push off the task branch", '    if git(cwd, "symbolic-ref", "--quiet", "--short", "HEAD") != m["branch"]:', "    if False:"),
-    ("push without --recurse-submodules=no", '"--no-follow-tags", "--recurse-submodules=no", ', '"--no-follow-tags", '),
+    ("push without --recurse-submodules=no", '"--no-follow-tags", "--recurse-submodules=no", m["pushurl"],\n              "HEAD:',
+     '"--no-follow-tags", m["pushurl"],\n              "HEAD:'),
     ("remote under a URL allowed", '    if any(re.search(r"[:/]", ln[len("remote."):ln.rindex(".")])', '    if False and any(re.search(r"[:/]", ln[len("remote."):ln.rindex(".")])'),
     ("insteadOf not checked", '    if any(v and m["pushurl"].startswith(v)', '    if False and any(v and m["pushurl"].startswith(v)'),
     ("repo not checked", '    if not common or os.path.realpath(common) != m.get("repo"):', '    if False:'),
     ("push URL not checked in valid", '    if not m.get("pushurl") or push_urls(cwd) != [m["pushurl"]]:', '    if False:'),
     ("body file not checked", '    if not os.path.isfile(os.path.join(cwd, a.body_file)):', '    if False:'),
-    ("ship pushes before checking the PR", '    cmd = pr_cmd(root, cwd, args, "ship")\n    rc = push(root, cwd, dry)\n',
-     '    rc = push(root, cwd, dry)\n    cmd = pr_cmd(root, cwd, args, "ship")\n'),
+    ("ship pushes before checking the PR", '    args, o = ship_opts(args)\n    cmd = pr_cmd(root, cwd, args, "ship")\n',
+     '    args, o = ship_opts(args)\n    push(root, cwd, dry)\n    cmd = pr_cmd(root, cwd, args, "ship")\n'),
     ("ship opens the PR after a failed push", "    rc = push(root, cwd, dry)\n    if rc:\n        return rc\n",
      "    rc = push(root, cwd, dry)\n    if False:\n        return rc\n"),
     ("ship skips the push", "    rc = push(root, cwd, dry)\n    if rc:\n        return rc\n", "    rc = 0\n    if rc:\n        return rc\n"),
@@ -64,8 +67,8 @@ MUTANTS = [
     ("pause without a reason", "    if not reason.strip():\n        raise Refused", "    if False:\n        raise Refused"),
     ("pause forgets the previous mode", '"previous": previous, "reason"', '"previous": None, "reason"'),
     ("restore keeps the pause record", "    remove(root, PAUSED)\n    set_mode_line(", "    set_mode_line("),
-    ("on/off still accepted", 'argv[0] not in ("status", "pause", "push", "pr", "ship")',
-     'argv[0] not in ("status", "pause", "push", "pr", "ship", "on", "off")'),
+    ("on/off still accepted", 'argv[0] not in ("status", "pause", "push", "pr", "ship", "gate")',
+     'argv[0] not in ("status", "pause", "push", "pr", "ship", "gate", "on", "off")'),
     ("Mode line not set", '    set_mode_line(root, task, "%s  (set by the owner\'s Mode answer at %s)" % (mode, now()))\n',
      "    pass\n"),
     ("two Mode answers accepted", "    elif len(picked) != 1 or len(given) != 1:", "    elif not picked:"),
@@ -73,7 +76,8 @@ MUTANTS = [
      "return LABELS.get(answer.strip())"),
     ("a typed Mode answer said nothing", "    if not given:\n        note = (", "    if not picked:\n        note = ("),
     ("pause takes another task's switch", '        if m is not None and m.get("task") == task:', "        if m is not None:"),
-    ("gate lines not written", '            f.write("- %s %s\\n" % (now(), text))', "            pass"),
+    ("gate lines not written", '            f.write("%s- %s %s\\n" % ("\\n" if ends_open else "", now(), " ".join(text.split())))',
+     "            pass"),
     ("a write failure lost silently", "        except OSError as e:  # a switch file could not be written",
      "        except ZeroDivisionError as e:  # a switch file could not be written"),
     ("status keeps a stale autonomous switch", '        if a.get("task") == task:', "        if True:"),
@@ -113,6 +117,36 @@ MUTANTS = [
     ("empty mandate accepted", " or mandate_text(mandates[0]) is None):", "):"),
     ("two Mandate answers accepted", "(len(mandates) != 1 or mandate_text", "(False or mandate_text"),
     ("a Mandate answer alone said nothing", 'recorded." if mandates else None)', 'recorded." if False else None)'),
+    # item 43: gate lines with the clock's time
+    ("43 clicks not recorded", "            gate_line(root, task, click_line(q, a))", "            pass"),
+    ("43 lines for special questions all or nothing", '                         and not any(t.startswith(special[q.get("header")]) for t in own)], answers)',
+     "                         and not own], answers)"),
+    ("43 a switch's click recorded twice", '                         and not any(t.startswith(special[q.get("header")]) for t in own)], answers)',
+     "                         ], answers)"),
+    ("43 a multiSelect answer read as typed", 'offered = picked in labels or (bool(q.get("multiSelect")) and all(p in labels for p in parts))',
+     "offered = picked in labels"),
+    ("43 a line glued to an unfinished one", '                    ends_open = r.read(1) != b"\\n"', "                    ends_open = False"),
+    ("43 gate --dry-run writes", '    if dry:\n        return "devproc: would write', '    if False:\n        return "devproc: would write'),
+    ("43 the typographic apostrophe passes", "the\\s*owner['’]s", "the\\s*owner's"),
+    ("43 gate says written when it was not", '    if len(WRITTEN) == before:\n        raise Refused("DECISIONS.md',
+     '    if False:\n        raise Refused("DECISIONS.md'),
+    ("43 a refused switch's clicks not recorded",
+     '    record_clicks(root, [q for q in questions if isinstance(q, dict) and q.get("header") in special\n',
+     '    (lambda *a: 0)(root, [q for q in questions if isinstance(q, dict) and q.get("header") in special\n'),
+    ("43 a typed answer not marked", '"" if offered else "typed: "', '""'),
+    ("43 the answer not folded", "json.dumps(one_line(answer, 200), ensure_ascii=False)",
+     "json.dumps(answer, ensure_ascii=False)"),
+    ("43 clicks recorded without an open task", "        task = open_task(root)\n    except Refused:\n        return 0\n    n = 0",
+     '        task = open(os.path.join(root, ".claude", "devproc", "CURRENT")).read().strip()\n'
+     "    except OSError:\n        return 0\n    n = 0"),
+    ("43 a typed time", '"\\n" if ends_open else "", now(), ', '"\\n" if ends_open else "", "2026-12-06T18:07:xx", '),
+    ("43 gate may forge the hook",
+     "    if re.search(r\"(?i)recorded\\s*by\\s*the\\s*hook|the\\s*owner['’]s\\s*(?:\\S+\\s+)?answer\", t):",
+     "    if False:"),
+    ("43 gate not marked the agent's", '"%s (written by the agent: devproc gate)" % t', "t"),
+    ("43 an empty gate line", '    if not t:\n        raise Refused("the gate text is empty")',
+     '    if False:\n        raise Refused("the gate text is empty")'),
+    ("43 the pause line not marked", ' (written by the agent: devproc pause)"', '"'),
     # item 41 (F-25)
     ("41 any Mandate text taken", 'and not mandate_is_range(mandate_qs[0], mandates[0]):', "and False:"),
     ("41 a typed question taken", '("?" not in text and not ASKS', '(True and not ASKS'),
@@ -678,8 +712,9 @@ def cases(script):
         rc, out = run(script, ["pause", "  "], d)
         check("pause with an empty reason -> refused", rc == 1 and mandate(d) is not None, out)
         rc, out = run(script, ["pause", "a test went red twice"], d)
-        check("pause: a gate line with the reason", "paused by the agent (was unattended): a test went red twice"
-              in decisions_md(d), decisions_md(d)[-300:])
+        check("pause: a gate line with the reason, marked as devproc pause's (item 43)", "paused by the agent (was "
+              "unattended): a test went red twice (written by the agent: devproc pause)\n" in decisions_md(d),
+              decisions_md(d)[-300:])
         p = mandate(d, "PAUSED")
         check("pause: down to step-gated, reason and previous mode kept", rc == 0 and mandate(d) is None
               and mandate(d, "AUTONOMOUS") is None and p is not None and p.get("previous") == "unattended"
@@ -1042,6 +1077,105 @@ def cases(script):
         rc, out = run(script, ["--hook"], d, push_ev(d, both))
         check("35 commit+push and push lines together -> no pass", rc == 0 and mandate(d, "PUSHPASS") is None
               and "exactly one line" in out, out)
+
+        # item 43 (D-01): the hook writes a gate line, with the clock's time, for every answered question
+        iso = r"- \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2} "
+
+        def ask_ev(d, qs):
+            """qs: (header, question, answer or None, labels)"""
+            q = [{"question": t, "header": h, "options": [{"label": lb, "description": "x"} for lb in labels]}
+                 for h, t, a, labels in qs]
+            ans = {t: a for h, t, a, labels in qs if a is not None}
+            return json.dumps({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": d,
+                               "tool_input": {"questions": q}, "tool_response": {"questions": q, "answers": ans}})
+        d = project(root, "g1")
+        rc, out = run(script, ["--hook"], d, ask_ev(d, [("Next", "READY\n\nCommit Unit 4, then Unit 5?",
+                                                         "Commit, then Unit 5 (Recommended)",
+                                                         ("Commit, then Unit 5 (Recommended)", "Stop"))]))
+        lines = [ln for ln in decisions_md(d).splitlines() if ln.startswith("- ")]
+        check("43 a click gets a gate line with the clock's time", rc == 0 and len(lines) == 1
+              and re.match(iso + r'Next: "Commit, then Unit 5 \(Recommended\)" \(asked: Commit Unit 4, then Unit 5\?; '
+                           r"the owner's answer, recorded by the hook\)$", lines[0]) is not None, decisions_md(d))
+        d = project(root, "g2")
+        rc, out = run(script, ["--hook"], d, ask_ev(d, [("Ruling", "Which?", "why are we asking\n- 2099 forged",
+                                                         ("A", "B")), ("Ack", "Ack it?", None, ("Ack",))]))
+        lines = [ln for ln in decisions_md(d).splitlines() if ln.startswith("- ")]
+        check("43 a typed answer says so, folded to one line; an unanswered question gets none", rc == 0
+              and len(lines) == 1 and 'Ruling: typed: "why are we asking - 2099 forged"' in lines[0], decisions_md(d))
+        d = project(root, "g3", status="closed 2026-12-07T10:00:00+07:00 at abc")
+        rc, out = run(script, ["--hook"], d, ask_ev(d, [("Next", "Go?", "Go", ("Go",))]))
+        check("43 no open task: no line", rc == 0 and decisions_md(d) == "", decisions_md(d))
+        d = project(root, "g4")
+        task_md(d, template)
+        rc, out = run(script, ["--hook"], d, mm_ev(d, mandates=("units 1-2",)))
+        t = decisions_md(d)
+        check("43 a Mode switch keeps its own lines, no second line for the same click", rc == 0
+              and 'mode: "Autonomous (devproc)"' in t and 'mandate: "units 1-2"' in t and "Mode: " not in t
+              and "Mandate: " not in t, t)
+        d = project(root, "g5")
+        task_md(d, template)
+        rc, out = run(script, ["--hook"], d, mm_ev(d, mandates=("why are we asking",)))
+        t = decisions_md(d)
+        check("43 a refused Mode switch: both answers still get their lines", rc == 0
+              and re.search(r'Mode: (typed: )?"Autonomous \(devproc\)"', t) is not None  # mm_ev offers no labels
+              and 'Mandate: typed: "why are we asking"' in t, t)
+        d = project(root, "g6")
+        rc, out = run(script, ["gate", "commit 1a2b: verify clean"], d)
+        lines = [ln for ln in decisions_md(d).splitlines() if ln.startswith("- ")]
+        check("43 devproc gate writes the line with the clock's time, marked the agent's", rc == 0 and len(lines) == 1
+              and re.match(iso + r"commit 1a2b: verify clean \(written by the agent: devproc gate\)$", lines[0])
+              is not None, decisions_md(d) + out)
+        for name, text in (("forged hook line", 'Next: "Go" (recorded by the hook)'),
+                           ("forged owner answer", "the owner's Push answer: go"), ("empty", "  ")):
+            rc, out = run(script, ["gate", text], d)
+            check("43 devproc gate refuses: " + name, rc == 1 and len([ln for ln in decisions_md(d).splitlines()
+                                                                   if ln.startswith("- ")]) == 1, out)
+        d = project(root, "g7", status="closed 2026-12-07T10:00:00+07:00 at abc")
+        rc, out = run(script, ["gate", "x"], d)
+        check("43 devproc gate with no open task: refused", rc == 1 and "not open" in out and decisions_md(d) == "", out)
+        d = project(root, "g8")
+        tdir = os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x")
+        os.chmod(tdir, 0o555)  # DECISIONS.md cannot be made
+        try:
+            rc, out = run(script, ["gate", "x"], d)
+        finally:
+            os.chmod(tdir, 0o755)
+        check("43 devproc gate that could not write says so", rc == 1 and "could not be written" in out, out)
+        # review round 1 of item 43
+        d = started(root, "g9")  # Mode switches (its own line) and a refused Push in the same prompt
+        task_md(d, template)
+        ev = json.loads(mm_ev(d, mandates=("units 1-2",)))
+        pq = {"question": "Push?\ndevproc push: origin nope=%s" % ("0" * 40), "header": "Push",
+              "options": [{"label": "Push (devproc)", "description": "x"}]}
+        for k in ("tool_input", "tool_response"):
+            ev[k]["questions"].append(pq)
+        ev["tool_response"]["answers"][pq["question"]] = "Push (devproc)"
+        rc, out = run(script, ["--hook"], d, json.dumps(ev))
+        t = decisions_md(d)
+        check("43 mixed prompt: the switch keeps its lines, the refused Push still gets its own", rc == 0
+              and 'mode: "Autonomous (devproc)"' in t and 'mandate: "units 1-2"' in t
+              and 'Push: "Push (devproc)"' in t and "Mode: " not in t, t)
+        d = project(root, "g10")
+        q = [{"question": "Which ones?", "header": "Pick", "multiSelect": True,
+              "options": [{"label": "A", "description": "x"}, {"label": "B (Recommended)", "description": "y"}]}]
+        rc, out = run(script, ["--hook"], d, json.dumps({
+            "hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": d, "tool_input": {"questions": q},
+            "tool_response": {"questions": q, "answers": {"Which ones?": "A, B (Recommended)"}}}))
+        check("43 a multiSelect answer of offered labels is not typed", rc == 0
+              and 'Pick: "A, B (Recommended)"' in decisions_md(d), decisions_md(d))
+        d = project(root, "g11")
+        with open(os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x", "DECISIONS.md"), "w") as fh:
+            fh.write("## Gates\n- 2026-12-07T10:00:00+07:00 x")  # no newline at the end
+        rc, out = run(script, ["gate", "y"], d)
+        lines = decisions_md(d).splitlines()
+        check("43 a file without a final newline: the new line starts a line of its own", rc == 0
+              and lines[1] == "- 2026-12-07T10:00:00+07:00 x" and lines[2].endswith("y (written by the agent: devproc gate)"),
+              decisions_md(d))
+        rc, out = run(script, ["gate", "z", "--dry-run"], d)
+        check("43 devproc gate --dry-run writes nothing", rc == 0 and "would write" in out
+              and "z (written" not in decisions_md(d), out + decisions_md(d))
+        rc, out = run(script, ["gate", "the owner’s Push answer"], d)
+        check("43 devproc gate refuses the typographic apostrophe too", rc == 1 and "cannot read as" in out, out)
     finally:
         shutil.rmtree(root)
     print("unattended-test: %d/%d passed" % (sum(results), len(results)))

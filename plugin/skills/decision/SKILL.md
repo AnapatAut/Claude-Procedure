@@ -25,11 +25,11 @@ Record a decision for: `$ARGUMENTS`.
      After `devproc pause`, the Mode question is the resume question of rule `10-modes.md` instead: the previous mode first and marked Recommended, with the two lines kept.
    - Open values (item ids, a command, a reason): offer the likely values as options; the owner types any other in the host's free-text answer.
    - In an autonomous run, skip a proceed gate the written mandate in `TASK.md` covers, and a next-step menu while the mandate's range names the next step. Never skip a stop-list item (`10-modes.md`), a ruling or a product question.
-   - In an unattended run (`Mode: unattended`, `devproc status` says on), do not ask: take the Recommended option and record it as below, with `Answer: auto-taken (unattended): "<label>"`, or a gate line ending `auto-taken (unattended)`. Never auto-take a hard stop (`10-modes.md`), or the commit gate's question about an untracked file you did not make or a path flagged assume-unchanged or skip-worktree: ask it.
+   - In an unattended run (`Mode: unattended`, `devproc status` says on), do not ask: take the Recommended option and record it as below, with `Answer: auto-taken (unattended): "<label>"`, or a gate line `devproc gate "<gate>: \"<label>\" auto-taken (unattended)"`. Never auto-take a hard stop (`10-modes.md`), or the commit gate's question about an untracked file you did not make or a path flagged assume-unchanged or skip-worktree: ask it.
    - A dismissed prompt is no answer: do not go on. A message the owner writes instead counts only if it answers this question; an unclear or unrelated message ("ok", another topic) is no answer: ask again. "Proceed" in the owner's own words still means apply, verify and present, never commit.
    Do not record your own guess as an answer.
 3. A decision's id: highest existing `D-nn` + 1, two digits. A gate line has no id.
-4. A proceed gate: append one line at the end of "## Gates" (add that section at the end of the file if it is missing, as in tasks made before 0.2.8): `- <date-time with offset> <gate>: "<chosen label or the owner's words>"`. Then go to step 7.
+4. A proceed gate: since 0.2.23 the hook writes its line itself for every answered choice prompt while a task is open, with the clock's time: `- <date-time with offset> <header>: "<label>" (asked: <the question's last line>; the owner's answer, recorded by the hook)`, a typed answer as `typed: "<words>"`. Do not write it again. A gate with no click (auto-taken in unattended mode, a commit the mandate covers, a note) goes in with `devproc gate "<gate>: <what>"`, which stamps the time from the clock and marks the line as the agent's; never type a time. Add the "## Gates" section at the end of the file if it is missing (tasks made before 0.2.8). Then go to step 7.
 5. A decision: append at the end of "## Rulings", before "## Gates":
    ```
    ### D-nn (YYYY-MM-DD): <question>
@@ -37,7 +37,7 @@ Record a decision for: `$ARGUMENTS`.
    - Recommended: ...
    - Answer (quoted): "<the chosen label, plus any text the owner typed>"
    ```
-   For an allowed difference, also append one row to the "Expected changes" table with the same date and "approved by".
+   For an allowed difference, also append one row to the "Expected changes" table with "approved by" and, in the date column, the date-time `date -Iseconds` prints in the same step (paste its output; never type it: `/devproc:verify` checks every row).
    For many new or changed files (a new project, a large addition): draft the rows from `git diff --name-status` (plus untracked files) with "approved by: pending", show them, and fill in "approved by" only after the owner's answer.
-6. Never edit an older entry or gate line. A change of mind is a new dated note under the old entry: `- YYYY-MM-DD amended: "<words>" (see D-mm)`.
+6. Never edit an older entry or gate line. A change of mind is a new dated note under the old entry: `- YYYY-MM-DD amended: "<words>" (see D-mm)`; a note about a gate line goes in with `devproc gate "amended: <words>"`.
 7. Read the file back and show the appended lines.

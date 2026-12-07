@@ -118,7 +118,9 @@ In unattended mode, when the mandate's Range names merge (and release), steps 1 
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-07, version 0.2.22)
+## Test evidence (2026-12-07, version 0.2.23)
+
+0.2.23: times in a task's records come from the clock (item 43). The choice-prompt hook writes the gate line of every answered question; `devproc gate "<text>"` writes the agent's own gate lines; `/devproc:verify` checks the Gates lines and Expected-changes dates (`guard.py --check-decisions`): a task made from 0.2.23's template from its first gate line, a task started before 0.2.23 only from its first 0.2.23 gate line on. Guard self-test 649/649, all 333 guard planted defects caught, unattended test 169/169 with 142 planted defects caught, usage test with 62 planted changes caught.
 
 0.2.22: one ask per task (items 39 and 41). `devproc ship --merge [--release V --notes N]` ends an unattended task in its one ask: push, pull request, fast-forward of main, tag, tag push and GitHub release; the Mode question is asked once per task, the Mandate defaults to the whole task, and a typed Mandate answer that is no range (a question, a remark) switches nothing. Guard self-test 612/612, unattended test 153/153 with 125 planted defects caught, usage test with 54 planted changes caught, all 304 guard planted defects caught; three review rounds on the ship end, two on the Mandate check.
 

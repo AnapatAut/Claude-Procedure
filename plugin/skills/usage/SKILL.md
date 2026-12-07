@@ -37,6 +37,7 @@ On the session's PATH once the plugin is loaded. The agent may run all of these;
 |---|---|
 | `devproc status` | the current task's mode, and who switched it on, when |
 | `devproc pause "<reason>"` | from autonomous or unattended straight to step-gated (never up); tell the owner why |
+| `devproc gate "<text>"` | a gate line in the current task's `DECISIONS.md` with the clock's time, marked as the agent's: for a gate with no click (auto-taken, a commit the mandate covers, a note). The hook writes every answered choice prompt's line itself |
 | `devproc ship --title T --body-file F [--base B] [--draft] [--merge] [--release V --notes N] [--dry-run]` | unattended end: push the task branch, then open its pull request; with `--merge` (the Range names merge) then fast-forward main (or B) on origin to that commit, no force; with `--release V --notes N` (the Range names release; needs `--merge`) then tag it vV, push the tag and create the GitHub release. One ask; options as two words each (`--base main`, not `--base=main`) |
 | `devproc push [--dry-run]` | push the task branch only (asks) |
 | `devproc pr --title T --body-file F [--base B] [--draft] [--dry-run]` | open the pull request only (asks) |
