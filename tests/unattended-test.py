@@ -57,6 +57,7 @@ MUTANTS = [
     ("status keeps a stale mandate", "    except Refused as e:\n        try:\n            os.remove(path)\n",
      "    except Refused as e:\n        try:\n            pass\n"),
     # item 25/27 (0.2.16): the three Mode labels, autonomous, pause; on/off removed
+    # item 44: a Mode question with another question in the prompt gets no default, so this check still guards it
     ("autonomous without a Range", '    if mode == "autonomous" and not range_set(root, task):', "    if False:"),
     ("step-gated keeps the switch files", "    else:\n        remove(root, MANDATE)\n        remove(root, AUTONOMOUS)\n",
      "    else:\n        pass\n"),
@@ -147,6 +148,31 @@ MUTANTS = [
     ("43 an empty gate line", '    if not t:\n        raise Refused("the gate text is empty")',
      '    if False:\n        raise Refused("the gate text is empty")'),
     ("43 the pause line not marked", ' (written by the agent: devproc pause)"', '"'),
+    # item 44 (D-01, D-02): a Mode answer alone with an empty Range means the whole task
+    ("44 no default Range", "                if not range_set(root, task):\n                    odd = range_elsewhere",
+     "                if False:\n                    odd = range_elsewhere"),
+    ("44 the default overwrites a Range",
+     "                if not range_set(root, task):\n                    odd = range_elsewhere",
+     "                if True:\n                    odd = range_elsewhere"),
+    ("44 the default names merge", 'DEFAULT_RANGE = "Whole task to close ask · retries 2 · no extra stops"',
+     'DEFAULT_RANGE = "Whole task to close ask · retries 2 · no extra stops · merge · release"'),
+    ("44 the default's gate line not written", "            if default:\n                gate_line(",
+     "            if False:\n                gate_line("),
+    ("44 a default for step-gated",
+     '            elif picked[0] != "step-gated" and len([q for q in questions if isinstance(q, dict)]) == 1:',
+     '            elif len([q for q in questions if isinstance(q, dict)]) == 1:'),
+    # review round 1 of item 44
+    ("44 a default with other questions",
+     '            elif picked[0] != "step-gated" and len([q for q in questions if isinstance(q, dict)]) == 1:',
+     '            elif picked[0] != "step-gated":'),
+    ("44 a Range in another form overwritten", "                    odd = range_elsewhere(root, task)",
+     "                    odd = None"),
+    ("44 a Range outside the Mandate section read", '            inside = bool(re.match(r"##[ \\t]+Mandate\\b", line))',
+     "            inside = True"),
+    ("44 a failed file write keeps the default", "            except (Refused, OSError):  # review round 1",
+     "            except Refused:  # review round 1"),
+    ("44 a refused default kept", "                if old is not None:\n                    set_range(root, task, old)",
+     "                if old is not None and not default:\n                    set_range(root, task, old)"),
     # item 41 (F-25)
     ("41 any Mandate text taken", 'and not mandate_is_range(mandate_qs[0], mandates[0]):', "and False:"),
     ("41 a typed question taken", '("?" not in text and not ASKS', '(True and not ASKS'),
@@ -161,11 +187,12 @@ MUTANTS = [
     ("41 no range needed in typed text", 'and bool(NAMES_RANGE.search(text)))', 'and True)'),
     ("old Range not in the gate line", '"; was: %s" % old if old else ""', '""'),
     ("Range line not replaced in place", "    if old:\n        s = RANGE_SUB.sub", "    if False:\n        s = RANGE_SUB.sub"),
-    ("mandate gate line not written", '                gate_line(root, task, "mandate: ', '                (root, task, "mandate: '),
+    ("mandate gate line not written", '                gate_line(root, task, "mandate: \\"%s\\" (the owner\'s Mandate',
+     '                (root, task, "mandate: \\"%s\\" (the owner\'s Mandate'),
     ("a refused switch keeps the new Range", "                if old is not None:\n                    set_range(root, task, old)",
      "                if False:\n                    set_range(root, task, old)"),
-    ("mandate gate line before the switch", "            if old is not None:\n                gate_line(root, task, \"mandate: ",
-     "            if True:\n                gate_line(root, task, \"mandate: "),
+    ("mandate gate line before the switch", "            elif old is not None:\n                gate_line(root, task, \"mandate: ",
+     "            elif True:\n                gate_line(root, task, \"mandate: "),
     # item 35: the Post click pass
     ("post header not checked", 'if isinstance(q, dict) and q.get("header") == POST_HEADER]', "if isinstance(q, dict)]"),
     ("post label not checked", 're.sub(r"\\s*\\(Recommended\\)\\s*$", "", a.strip()) == POST_LABEL]', "a]"),
@@ -311,6 +338,12 @@ def task_md(d, text=None, task="2026-12-04-item-9-x"):
         return f.read()
 
 
+def range_of(d, task="2026-12-04-item-9-x"):
+    """The text of TASK.md's `- Range:` line, "" when there is none or it is empty."""
+    m = re.search(r"(?m)^- Range:[ \t]*(.*)$", task_md(d, task=task))
+    return m.group(1).strip() if m else ""
+
+
 def cases(script):
     root = tempfile.mkdtemp(prefix="devproc-unattended-test-")
     results = []
@@ -376,6 +409,9 @@ def cases(script):
         rc, out = switch(script, d)
         check("switch: no origin remote -> refused, said", rc == 0 and mandate(d) is None and "(it has 0)" in out
               and "could not switch to unattended mode" in out, out)
+        # item 44, review round 1: the refused switch's default Range is rolled back, with no mandate gate line
+        check("44 a refused switch: the default Range rolled back, no mandate line", range_of(d) == ""
+              and "mandate:" not in decisions_md(d), "%r | %s" % (range_of(d), decisions_md(d)[-300:]))
         d = project(root, "p13", task="2026-12-04-develop")
         rc, out = switch(script, d)
         check("switch: a deploy branch name -> refused", rc == 0 and mandate(d) is None and "could not switch to unattended mode" in out,
@@ -690,12 +726,67 @@ def cases(script):
             rc, out = run(script, [word], d)
             check("%s: removed, exit 2, says /devproc:mode" % word, rc == 2 and mandate(d) is None
                   and "/devproc:mode" in out, out)
+        # item 44 (D-01, D-02): a Mode answer alone with an empty Range means the whole task, never merge or release
+        rc, out = switch(script, d, picked="Step-gated (devproc)")
+        check("44 step-gated alone: the Range stays empty", rc == 0 and range_of(d) == "", task_md(d))
         rc, out = switch(script, d, picked="Autonomous (devproc)")
-        check("autonomous with an empty Range -> refused, said", rc == 0 and mandate(d, "AUTONOMOUS") is None
-              and "no Range" in out, out)
+        check("44 autonomous alone with an empty Range: the default whole-task Range, switched, said", rc == 0
+              and mandate(d, "AUTONOMOUS") is not None
+              and range_of(d).startswith("Whole task to close ask · retries 2 · no extra stops  (the default")
+              and "merge" not in range_of(d) and "the range was empty" in out.lower(), "%r | %s" % (range_of(d),
+                                                                                         out[-200:]))
+        check("44 the default gets its own gate line", 'mandate: "Whole task to close ask · retries 2 · no extra '
+              'stops" (the default: the owner\'s Mode answer came with no Mandate question, recorded by the hook)'
+              in decisions_md(d), decisions_md(d)[-400:])
         task_md(d, "# Task: t\n- Profile: Standard\n- Mode: step-gated  (x)\n- Status: open\n\n## Mandate\n"
                    "- Range: units 3-5\n")
         rc, out = switch(script, d, picked="Autonomous (devproc)")
+        check("44 a Range already there is kept (D-01)", rc == 0 and range_of(d) == "units 3-5"
+              and "the range was empty" not in out.lower(), out + task_md(d))
+        d44 = project(root, "m44")
+        rc44, out44 = switch(script, d44)
+        check("44 unattended alone with an empty Range: the default, never merge or release (D-02)", rc44 == 0
+              and mandate(d44) is not None and range_of(d44).startswith("Whole task to close ask")
+              and "merge" not in range_of(d44) and "release" not in range_of(d44), "%r | %s" % (range_of(d44),
+                                                                                              out44[-200:]))
+        # review round 1 of item 44: only a Mode question asked alone gets the default
+        d44 = project(root, "m44b")
+        sq = {"question": "Which units?", "header": "Scope", "options": [{"label": "Units 1-2", "description": "x"}]}
+        ev44 = json.loads(event(d44, picked="Autonomous (devproc)"))
+        for k in ("tool_input", "tool_response"):
+            ev44[k]["questions"].append(sq)
+        ev44["tool_response"]["answers"]["Which units?"] = "Units 1-2"
+        rc44, out44 = run(script, ["--hook"], d44, json.dumps(ev44))
+        check("44 Mode with another question: no default, autonomous refused for no Range", rc44 == 0
+              and mandate(d44, "AUTONOMOUS") is None and range_of(d44) == "" and "no Range yet" in out44,
+              "%r | %s" % (range_of(d44), out44[-200:]))
+        for form in ("Range: units 1-2", "| Range | units 1-2 |", "1. Range: units 1-2", "> Range: units 1-2"):
+            d44 = project(root, "m44c%d" % len(form))
+            task_md(d44, "# Task: t\n- Profile: Standard\n- Mode: step-gated  (x)\n- Status: open\n\n## Mandate\n"
+                         "%s\n" % form)
+            rc44, out44 = switch(script, d44, picked="Autonomous (devproc)")
+            check("44 a Range written as %r: kept, switch refused, said" % form, rc44 == 0
+                  and mandate(d44, "AUTONOMOUS") is None and "Whole task" not in task_md(d44)
+                  and "form the hook does not read" in out44, "%s | %s" % (task_md(d44)[-120:], out44[-200:]))
+        # review round 2: only the Mandate section counts
+        d44 = project(root, "m44e")
+        task_md(d44, "# Task: t\n- Profile: Standard\n- Mode: step-gated  (x)\n- Status: open\n\n## Scope\n"
+                     "| Range | Meaning |\nrange: the units\n\n## Mandate (autonomous and unattended runs only)\n"
+                     "- Range:\n- Retry budget: 2\n")
+        rc44, out44 = switch(script, d44, picked="Autonomous (devproc)")
+        check("44 a Range table or line in Scope: still the default", rc44 == 0
+              and mandate(d44, "AUTONOMOUS") is not None and range_of(d44).startswith("Whole task to close ask"),
+              "%r | %s" % (range_of(d44), out44[-200:]))
+        d44 = project(root, "m44d")
+        dv = os.path.join(d44, ".claude", "devproc")
+        os.chmod(dv, 0o555)  # the switch file cannot be written: set_mode fails with an OSError
+        try:
+            rc44, out44 = switch(script, d44, picked="Autonomous (devproc)")
+        finally:
+            os.chmod(dv, 0o755)
+        check("44 a switch that fails on a file: the default Range rolled back, said", rc44 == 0
+              and mandate(d44, "AUTONOMOUS") is None and range_of(d44) == ""
+              and "a file could not be written" in out44, "%r | %s" % (range_of(d44), out44[-200:]))
         a = mandate(d, "AUTONOMOUS")
         check("autonomous: switch file for the task, Mode line, note", rc == 0 and a is not None
               and a.get("task") == "2026-12-04-item-9-x" and "- Mode: autonomous" in task_md(d)

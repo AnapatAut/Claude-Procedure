@@ -118,7 +118,9 @@ In unattended mode, when the mandate's Range names merge (and release), steps 1 
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-07, version 0.2.23)
+## Test evidence (2026-12-07, version 0.2.24)
+
+0.2.24: the Mode question comes alone for the whole task (item 44). A Mode click with no other question writes `Whole task to close ask · retries 2 · no extra stops` to an empty Range and keeps a Range already there; merge and release still need the Mandate question. The Mode question is short, with the details in its options. Guard self-test 649/649, all 333 guard planted defects caught, unattended test 181/181 with 152 planted defects caught, usage test with 78 planted changes caught.
 
 0.2.23: times in a task's records come from the clock (item 43). The choice-prompt hook writes the gate line of every answered question; `devproc gate "<text>"` writes the agent's own gate lines; `/devproc:verify` checks the Gates lines and Expected-changes dates (`guard.py --check-decisions`): a task made from 0.2.23's template from its first gate line, a task started before 0.2.23 only from its first 0.2.23 gate line on. Guard self-test 649/649, all 333 guard planted defects caught, unattended test 169/169 with 142 planted defects caught, usage test with 62 planted changes caught.
 

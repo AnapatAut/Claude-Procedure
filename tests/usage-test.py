@@ -148,13 +148,33 @@ MODE_MUST = [
     ("verify", "recorded as the check `decision-times`", "verify records decision-times"),
     ("rule30", "Times are never typed", "rule 30: times never typed"),
     ("guide", '`devproc gate "<text>"`', "the guide names devproc gate"),
+    # item 44: a Mode click alone means the whole task (D-01 keeps a Range, D-02 never merge or release); a short
+    # Mode question with the details in the options' descriptions
+    ("start", "ask the Mode question alone when the whole task is the range", "start: the Mode question alone"),
+    ("start", "the hook's default never names them", "start: merge and release need the Mandate"),
+    ("start", "`Recommended: <mode>, because <one reason>`", "start: the short Mode question"),
+    ("start", "go in the options' descriptions", "start: the details in the options"),
+    ("decision", "A Mode click alone on an empty Range means the whole task", "decision: a Mode click alone"),
+    ("decision", "and keeps a Range already there", "decision: a Range already there is kept"),
+    ("decision", "`Recommended: <mode>, because <one reason>`", "decision: the short Mode question"),
+    ("mode", "A Mode click alone keeps a Range already in `TASK.md`", "mode: a Range already there is kept"),
+    ("rule", "a Mode click alone on an empty Range means the whole task", "the rule: a Mode click alone"),
+    ("guide", "a Mode click alone keeps a Range already there", "the guide: a Mode click alone"),
 ]
+# item 44: the default Range the skills name is the one the hook writes (unattended.py's DEFAULT_RANGE)
+DEFAULT_IN = ("start", "decision", "mode", "guide")
 MODE_MUST_NOT = [
     ("start", "`Step-gated (devproc)` (default, recommended)", "start always recommends step-gated"),
     ("mode", "with no argument, the current mode first", "mode recommends the current mode"),
     ("rule", "Never push main or another branch, never force-push", "the rule still forbids every push of main"),
     ("start", "the owner may type any other", "start takes any typed Mandate"),
     ("mode", "the owner may type any other", "mode takes any typed Mandate"),
+    # item 44: the long Mode question, and the Mandate asked every time
+    ("start", "with its one line each on whether autonomous and unattended are clean here",
+     "start puts the clean lines in the question"),
+    ("decision", "The question text carries one line each", "decision puts the clean lines in the question"),
+    ("mode", "put one line each in the question", "mode puts the clean lines in the question"),
+    ("start", "Ask the mode and the mandate in ONE choice prompt", "start always asks the Mandate"),
 ]
 
 
@@ -167,9 +187,9 @@ def mode_text(texts, key):
     return lines[0] if len(lines) == 1 else ""
 
 
-def check_mode(texts):
+def check_mode(texts, must_list=None):
     problems = []
-    for key, must, why in MODE_MUST:
+    for key, must, why in (MODE_MUST if must_list is None else must_list):
         if must not in mode_text(texts, key):
             problems.append("%s lacks %s (%s)" % (MODE_FILES[key.partition("/")[0]], why, must))
     for key, bad, why in MODE_MUST_NOT:
@@ -224,6 +244,10 @@ def main(argv):
         print("%s  planted: %s" % ("ok " if caught else "BAD", name))
         fails += 0 if caught else 1
     texts = {k: open(os.path.join(plugin, p), encoding="utf-8").read() for k, p in MODE_FILES.items()}
+    dm = re.search(r'^DEFAULT_RANGE = "([^"]+)"', open(os.path.join(plugin, "scripts", "unattended.py"),
+                                                      encoding="utf-8").read(), re.M)
+    default = dm.group(1) if dm else "(no DEFAULT_RANGE in unattended.py)"
+    MODE_MUST.extend((k, default, "the hook's default Range") for k in DEFAULT_IN)
     mproblems = check_mode(texts)
     for p in mproblems:
         print("BAD  %s" % p)
@@ -252,11 +276,20 @@ def main(argv):
     for k in ("start", "mode"):
         mplants.append(("%s takes any typed Mandate again" % k, k, texts[k].replace(
             "The owner may type another range", "the owner may type any other", 1)))
+    # item 44: the start, mode and decision texts of before put back
+    mplants.append(("start asks the Mandate every time again", "start", texts["start"].replace(
+        "ask the Mode question alone when the whole task is the range",
+        "Ask the mode and the mandate in ONE choice prompt", 1)))
     for name, key, text in mplants:
         changed = dict(texts, **{key: text})
         caught = text != texts[key] and check_mode(changed) != mproblems
         print("%s  planted: %s" % ("ok " if caught else "BAD", name))
         fails += 0 if caught else 1
+    # item 44: the hook's default changes (merge added) while the skills keep the old text
+    moved = [(k, m + " · merge" if m == default else m, w) for k, m, w in MODE_MUST]
+    caught = check_mode(texts, moved) != mproblems
+    print("%s  planted: the hook's default Range changed, the skills not" % ("ok " if caught else "BAD"))
+    fails += 0 if caught else 1
     print("usage-test: %s" % ("all checks passed" if not fails else "%d failure(s)" % fails))
     return 1 if fails else 0
 

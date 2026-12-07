@@ -23,7 +23,10 @@ Modes are switched only by the owner's answer to a choice prompt whose header is
 /devproc:mode): "Step-gated (devproc)", "Autonomous (devproc)" or "Unattended (devproc)". This hook reads the
 answer Claude Code recorded, which the agent cannot set. Autonomous needs TASK.md's mandate Range filled in: a
 question with the header "Mandate" in the same choice prompt (item 35) gives it; for autonomous or unattended the
-hook writes the owner's Mandate answer to the Range line first, then switches. Step-gated ignores it.
+hook writes the owner's Mandate answer to the Range line first, then switches. Step-gated ignores it. A Mode
+question asked alone (item 44) keeps a Range already there, and on an empty Range the hook writes the whole task,
+"Whole task to close ask · retries 2 · no extra stops" (never merge or release); with any other question in the
+prompt it writes no default, and a Range written in a form it does not read refuses the switch.
 
 The owner's go for a push can be the only ask (item 25): a choice prompt with the header "Push" whose question
 carries the line `devproc push: <remote> <ref>=<sha> ...` (each sha as `git rev-parse <ref>` prints it). When the
@@ -90,6 +93,8 @@ RANGE_LINE = re.compile(r"(?m)^[ \t]*[-*][ \t]*\**Range\**[ \t]*:\**[ \t]*(\S[^\
 RANGE_SUB = re.compile(r"(?m)^([ \t]*[-*][ \t]*\**Range\**[ \t]*:\**[ \t]*)[^\n]*$")
 # the mandate asked in the same choice prompt as the Mode question (item 35, D-02): one click switches it on
 MANDATE_HEADER = "Mandate"
+# item 44: the Range a Mode answer with no Mandate question sets, when the task has none (never merge or release)
+DEFAULT_RANGE = "Whole task to close ask · retries 2 · no extra stops"
 # branches a mandate never names: default, deploy and release branches (the guard has the same list)
 DEFAULT_BRANCHES = ("main", "master", "develop", "dev", "trunk", "gh-pages", "prod", "production", "staging",
                     "release")
@@ -597,6 +602,29 @@ def range_set(root, task):
     return bool(m and m.group(1) and m.group(1).strip())
 
 
+# item 44, review round 1: a Range written in another form (no bullet, a table row, a numbered line, bold)
+RANGE_ANY = re.compile(r"(?im)^[ \t>]*(?:[-*+]|\d+[.)]|\|)?[ \t]*\**range\**[ \t]*\**[ \t]*[:|][ \t|*]*[^\s|*]")
+
+
+def range_elsewhere(root, task):
+    """The line of TASK.md's Mandate section (from its `## Mandate` heading to the next `## ` one) that holds a Range
+    with a value in a form RANGE_LINE does not read; None when there is none. A fenced example counts too: a switch
+    refused by mistake is the safe side (review round 3)."""
+    try:
+        with open(task_file(root, task), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    inside = False
+    for line in lines:
+        if line.startswith("## "):
+            inside = bool(re.match(r"##[ \t]+Mandate\b", line))
+            continue
+        if inside and RANGE_ANY.match(line):
+            return line.strip()
+    return None
+
+
 def set_range(root, task, text):
     """Set the mandate's `- Range:` line in TASK.md to the owner's Mandate answer (added under the Mandate heading,
     or as a new Mandate section, when missing). Returns the old value ("" when none); raises OSError."""
@@ -733,8 +761,8 @@ def set_mode(root, mode, cwd, by):
     Raises Refused."""
     task = open_task(root)
     if mode == "autonomous" and not range_set(root, task):
-        raise Refused("TASK.md's mandate has no Range yet: ask the Mode question again together with a Mandate "
-                      "question (header Mandate) in the same prompt; the owner's Mandate answer becomes the Range")
+        raise Refused("TASK.md's mandate has no Range yet: ask the Mode question again, alone (the whole task) or "
+                      "together with a Mandate question (header Mandate) in the same prompt")
     if mode == "unattended":
         m = switch_on(root, by, cwd)
         remove(root, AUTONOMOUS)
@@ -1031,19 +1059,38 @@ def hook(raw):
                 "units or the task (it reads: %s). The mode is unchanged: answer the owner, then ask the pair again."
                 % (picked[0], json.dumps(mandate_text(mandates[0])[:120])))
     else:
-        old = None
+        old, default = None, False
         try:
             if mandates and picked[0] != "step-gated":  # the mandate first, so the switch below sees the Range
                 task = open_task(root)
                 text = mandate_text(mandates[0])
                 old = set_range(root, task, "%s  (the owner's Mandate answer at %s)" % (text, now()))
+            elif picked[0] != "step-gated" and len([q for q in questions if isinstance(q, dict)]) == 1:
+                # item 44 (D-01): a Mode question asked alone means the whole task, but only when no Range is set:
+                # a Range the owner gave earlier is kept. D-02: it never names merge or release. With any other
+                # question in the prompt (a range under another header, a Post) no default is written.
+                task = open_task(root)
+                if not range_set(root, task):
+                    odd = range_elsewhere(root, task)
+                    if odd:  # review round 1: a Range the hook cannot read is still the owner's
+                        raise Refused("TASK.md's Mandate section names a Range in a form the hook does not read (%s); "
+                                      "ask the owner, write their range as `- Range: <range>`, then ask the Mode "
+                                      "question again" % json.dumps(odd[:120], ensure_ascii=False))
+                    text, default = DEFAULT_RANGE, True
+                    old = set_range(root, task, "%s  (the default for the owner's Mode answer with no Mandate "
+                                                "question, at %s)" % (text, now()))
             try:
                 note = set_mode(root, picked[0], cwd, "the owner's choice prompt")
-            except Refused:  # review round 1: a refused switch leaves the Range as it was
+            except (Refused, OSError):  # review round 1: a switch that failed leaves the Range as it was
                 if old is not None:
                     set_range(root, task, old)
                 raise
-            if old is not None:
+            if default:
+                gate_line(root, task, "mandate: \"%s\" (the default: the owner's Mode answer came with no Mandate "
+                                      "question, recorded by the hook)" % text)
+                note += (" The Range was empty, so it is now the default: %s (merge and release are never in it: "
+                         "ask the Mandate question for those)." % text)
+            elif old is not None:
                 gate_line(root, task, "mandate: \"%s\" (the owner's Mandate answer, recorded by the hook%s)"
                           % (text, "; was: %s" % old if old else ""))
         except Refused as e:
