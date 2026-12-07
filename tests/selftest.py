@@ -229,6 +229,74 @@ def privacy_cases(tmp, remote, me):
     sh("git", "tag", "-a", "v8", "-m", "by " + EMAIL, cwd=d)  # on a commit the remote already has
     cases.append(("push --tags: old commit's tag text", bash("git push --tags", d), D, "<tag v8>"))
     cases.append(("push: that tag not pushed, not checked", bash("git push", d), A, "leak scan clean"))
+    # item 28 (D-01): git takes any unique prefix of a long option; the push scan reads the full names
+    for label, cmd, must in (
+            ("--tag", "git push --tag", "short form of `--tags`"),
+            ("--follow", "git push --follow", "short form of `--follow-tags`"),
+            ("--mirr", "git push --mirr origin", "short form of `--mirror`"),
+            ("--al", "git push --al origin", "short form of `--all`"),
+            ("--rep=", "git push --rep=origin", "short form of `--repo`"),
+            ("--recei", "git push --recei=x origin", "short form of `--receive-pack`"),
+            ("--push-opt", "git push --push-opt x origin", "short form of `--push-option`")):
+        cases.append(("28 push %s (short form): deny" % label, bash(cmd, d), D, must))
+    for label, cmd, want, must in (
+            ("an option value that looks like a short form", "git push -o --tag origin", A, "leak scan clean"),
+            ("a refspec after -- that looks like one", "git push origin -- --tag", A, "leak scan clean"),
+            ("--force-with-lease in full", "git push --force-with-lease origin", A, "leak scan clean")):
+        cases.append(("28 push: " + label, bash(cmd, d), want, must))
+    # item 28 (D-02): a push through a git alias carries the alias's options and the command's own
+    sh("git", "config", "alias.pt", "push", cwd=d)
+    sh("git", "config", "alias.ptags", "push --tags", cwd=d)
+    sh("git", "config", "alias.pshell", "!git push --tags", cwd=d)
+    sh("git", "config", "alias.pcfg", "-c push.followTags=true push", cwd=d)
+    for label, cmd, want, must in (
+            ("alias push with --tags on the command", "git pt --tags origin", D, "<tag v8>"),
+            ("alias push with a short form on the command", "git pt --tag origin", D, "short form of `--tags`"),
+            ("alias that pushes --tags", "git ptags", D, "<tag v8>"),
+            ("alias push without tags: that tag not checked", "git pt origin", A, "leak scan clean"),
+            ("shell alias push: scan not run", "git pshell", A, "leak scan NOT run"),
+            ("alias with git options before push: scan not run", "git pcfg", A, "leak scan NOT run")):
+        cases.append(("28 " + label, bash(cmd, d), want, must))
+    # item 28 (D-03): alias chains are followed; an alias the command sets or reads itself asks
+    sh("git", "config", "alias.pchain", "pt --tags", cwd=d)
+    sh("git", "config", "alias.pchshell", "pshell", cwd=d)
+    sh("git", "config", "alias.ploop", "ploop2", cwd=d)
+    sh("git", "config", "alias.ploop2", "ploop", cwd=d)
+    for k in range(1, 12):  # ch1 -> ch2 -> ... -> ch11 -> push --tags
+        sh("git", "config", "alias.ch%d" % k, "ch%d" % (k + 1) if k < 11 else "push --tags", cwd=d)
+    for label, cmd, want, must in (
+            ("an alias of an alias that pushes --tags", "git pchain origin", D, "<tag v8>"),
+            ("an alias of a shell alias that pushes: scan not run", "git pchshell", A, "leak scan NOT run"),
+            ("an alias set with -c: scan not run", "git -c alias.x=push x --tags origin", A, "leak scan NOT run"),
+            ("an alias set with -c over the repo's: scan not run", "git -c alias.pt='push --tags' pt origin", A,
+             "leak scan NOT run"),
+            ("an alias read from GIT_CONFIG_GLOBAL: scan not run", "GIT_CONFIG_GLOBAL=/dev/null git y --tags", A,
+             "leak scan NOT run"),
+            ("an alias with --config-env: scan not run", "git --config-env=alias.z=ENV z", A, "leak scan NOT run"),
+            ("an alias loop: not a push", "git ploop", N, None),
+            ("an option value like the alias hides no -c", "git --namespace x -c alias.x=push x --tags origin", A,
+             "leak scan NOT run"),
+            ("HOME= on the command: scan not run", "HOME=/nonexistent git hx --tags origin", A, "leak scan NOT run"),
+            ("XDG_CONFIG_HOME= on the command: scan not run", "XDG_CONFIG_HOME=/nonexistent git hx origin", A,
+             "leak scan NOT run"),
+            ("git config earlier in the line: scan not run", "git config alias.ex push && git ex --tags origin", A,
+             "leak scan NOT run"),
+            ("export GIT_CONFIG_GLOBAL earlier in the line: scan not run",
+             "export GIT_CONFIG_GLOBAL=/dev/null; git ex2 origin", A, "leak scan NOT run"),
+            ("a chain of more than 10 aliases: scan not run", "git ch1 origin", A, "leak scan NOT run"),
+            ("git config inside bash -c earlier: scan not run",
+             "bash -c 'git config alias.x9 push'; git x9 --tags origin", A, "leak scan NOT run"),
+            ("GIT_COMMON_DIR= on the command: scan not run", "GIT_COMMON_DIR=/nonexistent git hx origin", A,
+             "leak scan NOT run"),
+            ("a write to ~/.gitconfig earlier in the line: scan not run",
+             "echo '[alias]' >> ~/.gitconfig; git x7 --tags origin", A, "leak scan NOT run"),
+            ("git config earlier, the alias in backticks: scan not run",
+             "git config alias.x8 push && echo `git x8 --tags origin`", A, "leak scan NOT run"),
+            ("a git builtin missing from the static list, with -c: no ask", "git -c core.quotepath=off diff-tree HEAD",
+             N, None),
+            ("a builtin with -c is read as before", "git -c color.ui=never push --tags origin", D, "<tag v8>")):
+        cases.append(("28 " + label, bash(cmd, d), want, must))
+
     d = repo(unpushed={"a.txt": "id " + UUID + "\n"})
     sh("git", "config", "diff.noprefix", "true", cwd=d)
     cases.append(("user's diff.noprefix: lines still seen", bash("git push", d), D, "a.txt:1 [uuid]"))
@@ -279,7 +347,33 @@ def privacy_cases(tmp, remote, me):
             ("tag -a -m session link", "git tag -a v1 -m 'see %s'" % SESS_URL, D, "[session-link]"),
             ("tag name private", "git tag rel-" + PRIV, D, "<tag name>:1 [private-name]"),
             ("tag list", "git tag -l", N, None),
-            ("commit --dry-run", "git commit --dry-run -am x", N, None)):
+            ("commit --dry-run", "git commit --dry-run -am x", N, None),
+            # item 28 (D-01): git takes any unique prefix of a long option; the scan reads the full names
+            ("28 commit --mess (short form): deny", "git commit --mess '%s'" % PRIV, D, "short form of `--message`"),
+            ("28 commit --mess= (short form): deny", "git commit --mess='%s'" % PRIV, D, "short form of `--message`"),
+            ("28 commit --fil (short form): deny", "git commit --fil msg.txt", D, "short form of `--file`"),
+            ("28 commit --auth (short form): deny", "git commit -m x --auth 'J <%s>'" % EMAIL, D,
+             "short form of `--author`"),
+            ("28 commit --trail (short form): deny", "git commit -m x --trail '%s'" % TRAILER, D,
+             "short form of `--trailer`"),
+            ("28 commit --al (short form): deny", "git commit --al -m x", D, "short form of `--all`"),
+            ("28 commit --dry (short form): deny", "git commit --dry -m x", D, "short form of `--dry-run`"),
+            ("28 commit --temp (short form): deny", "git commit --temp msg.txt", D, "short form of `--template`"),
+            ("28 tag --mess (short form): deny", "git tag -a v1 --mess '%s'" % PRIV, D, "short form of `--message`"),
+            ("28 tag --clean moves the tag name: deny", "git tag --clean strip -m x rel-" + PRIV, D,
+             "short form of `--cleanup`"),
+            ("28 tag --lis (short form): deny", "git tag --lis", D, "short form of `--list`"),
+            ("28 notes add --mess (short form): deny", "git notes add --mess '%s'" % PRIV, D,
+             "short form of `--message`"),
+            ("28 merge --mess (short form): deny", "git merge --mess '%s' HEAD" % PRIV, D,
+             "short form of `--message`"),
+            ("28 merge --abo (short form): deny", "git merge --abo", D, "short form of `--abort`"),
+            ("28 commit --message in full: scanned as before", "git commit --message '%s'" % PRIV, D,
+             "[private-name]"),
+            ("28 commit --no-verify in full: allowed", "git commit --no-verify -m fix", N, None),
+            ("28 commit -m with a value like a short form: allowed", "git commit -m --mess", N, None),
+            ("28 commit: a word after -- like a short form is a path", "git commit -m x -- --mess", D,
+             "README:2 [home-path]")):
         cases.append(("hook: " + label, bash(cmd, w), want, must))
     s = repo()
     write(os.path.join(s, "k.txt"), "owner " + PRIV + "\n")
@@ -339,6 +433,7 @@ def privacy_cases(tmp, remote, me):
         cases.append(("hook ok: " + label, bash("git commit -m ok", rt), N, None))
     push_case("push: this machine's user home, bare", "cd /home/" + me, D, "[home-path]")
     sh("git", "config", "alias.ci", "commit", cwd=w)
+    sh("git", "config", "alias.ci2", "ci", cwd=w)
     for label, cmd, want, must in (
             ("stdin from a pipe -> could NOT run", "echo x | git commit -F -", A, "could NOT run"),
             ("here-string message", "git commit -F - <<< 'by %s'" % PRIV, D, "[private-name]"),
@@ -347,6 +442,15 @@ def privacy_cases(tmp, remote, me):
             ("GIT_AUTHOR_EMAIL= on the command", "GIT_AUTHOR_EMAIL=%s git commit -m x" % EMAIL, D, "<author>"),
             ("-c user.email= on the command", "git -c user.email=%s commit -m x" % EMAIL, D, "<author>"),
             ("commit alias", "git ci -m 'for %s'" % PRIV, D, "[private-name]"),
+            ("28 an alias of a commit alias", "git ci2 -m 'for %s'" % PRIV, D, "[private-name]"),
+            ("28 a commit alias set with -c: scan not run", "git -c alias.c3=commit c3 -m 'for %s'" % PRIV, A,
+             "privacy scan NOT run"),
+            ("28 an option value like the commit alias hides no -c",
+             "git --namespace c4 -c alias.c4=commit c4 -m 'for %s'" % PRIV, A, "privacy scan NOT run"),
+            ("28 git config earlier in the line, then a commit alias",
+             "git config alias.c5 commit && git c5 -m 'for %s'" % PRIV, A, "privacy scan NOT run"),
+            ("28 a config change earlier, a commit alias in backticks",
+             "export GIT_CONFIG_GLOBAL=/dev/null; echo `git c6 -m 'for %s'`" % PRIV, A, "privacy scan NOT run"),
             ("merge -m", "git merge -m 'for %s' HEAD" % PRIV, D, "[private-name]"),
             ("notes add -m", "git notes add -m 'for %s'" % PRIV, D, "[private-name]"),
             ("file-writing heredoc is not the message", "cat > n.txt <<'EOF'\n%s\nEOF\ngit commit -m x" % PRIV, N, None),

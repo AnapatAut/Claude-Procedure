@@ -51,7 +51,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.24"
+VERSION = "0.2.25"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -154,7 +154,7 @@ GIT_OPTS_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
 GIT_BUILTINS = set("""add am apply archive bisect blame branch bundle cat-file checkout
 cherry cherry-pick clean clone commit config describe diff difftool fetch for-each-ref
 format-patch fsck gc grep help init log ls-files ls-remote ls-tree merge merge-base mv
-notes pull range-diff rebase reflog remote reset restore rev-list rev-parse revert rm
+notes pull push range-diff rebase reflog remote reset restore rev-list rev-parse revert rm
 shortlog show show-ref sparse-checkout stash status submodule switch symbolic-ref tag
 update-index version worktree lfs maintenance commit-tree hash-object mktree read-tree write-tree
 for-each-repo var whatchanged prune repack count-objects verify-pack""".split())
@@ -243,13 +243,82 @@ def git_subcommand(toks, i, cwd):
     return None, repo, gitdir, []
 
 
-def git_alias_is_push(sub, repo):
-    try:
-        r = subprocess.run(["git", "-C", repo, "config", "--get", "alias." + sub],
-                           capture_output=True, text=True, timeout=5)
-    except Exception:
-        return False
-    return r.returncode == 0 and re.search(r"\bpush\b", r.stdout) is not None
+OWN_CONFIG_ENV = re.compile(r"^(GIT_(CONFIG\w*|DIR|WORK_TREE|COMMON_DIR)|HOME|XDG_CONFIG_HOME)=")
+ALIAS_DEPTH = 10
+LISTED_CMDS = []  # git's own command names, read once (git --list-cmds)
+
+
+def is_git_command(sub):
+    """A git builtin or a git-<sub> command, which git runs before any alias of that name."""
+    if sub in GIT_BUILTINS:
+        return True
+    if not LISTED_CMDS:
+        try:
+            r = subprocess.run(["git", "--list-cmds=builtins,main,others"], capture_output=True, text=True,
+                               timeout=5)
+            LISTED_CMDS.append(set(r.stdout.split()) if r.returncode == 0 else set())
+        except Exception:
+            LISTED_CMDS.append(set())
+    return sub in LISTED_CMDS[0]
+
+
+def own_config(toks, i, earlier=False):
+    """Item 28 (D-03): the git call at toks[i] may run an alias the repo's config does not have: it sets or
+    redirects its own config (`-c`, `--config-env`, `--git-dir`, or `GIT_CONFIG*=`, `GIT_DIR=`, `HOME=`,
+    `XDG_CONFIG_HOME=` before it), or an earlier part of the command line changed it (earlier)."""
+    if earlier or any(OWN_CONFIG_ENV.match(t) for t in toks[:i]):
+        return True
+    j = i + 1
+    while j < len(toks):  # git's options before the subcommand, read as git_subcommand reads them
+        t = toks[j]
+        if t in ("-c", "--config-env", "--git-dir", "--work-tree") or t.startswith(
+                ("--config-env=", "--git-dir=", "--work-tree=")):
+            return True
+        if t in GIT_OPTS_WITH_ARG:
+            j += 2
+        elif t.startswith("-"):
+            j += 1
+        else:
+            return False
+    return False
+
+
+CONFIG_CHANGE = re.compile(r"\bgit\b.*\bconfig\b|gitconfig"
+                           r"|(?<![\w$])(GIT_(CONFIG\w*|DIR|WORK_TREE|COMMON_DIR)|HOME|XDG_CONFIG_HOME)=", re.S)
+
+
+def changes_config(toks):
+    """Item 28 (D-03): this part of a command line may change what a later git call reads as an alias: it
+    runs `git config`, or sets or exports GIT_CONFIG*, GIT_DIR, GIT_WORK_TREE, HOME or XDG_CONFIG_HOME, also
+    inside `bash -c`, `eval` or backticks (read as text: a commit message naming git config counts too)."""
+    return bool(CONFIG_CHANGE.search(" ".join(toks)))
+
+
+def alias_chain(sub, repo):
+    """Item 28 (D-03): what the git alias `sub` runs, following an alias of an alias (git does since 2.20):
+    (words starting with a git command, None); (None, None) when it is no alias (or a loop, which git refuses
+    to run); (None, text) when the guard cannot follow it: a shell alias (`!...`), git options before the
+    command, or a chain longer than ALIAS_DEPTH (text: the alias's value, or a note that names push)."""
+    tail, seen = [], set()
+    while not is_git_command(sub):
+        if sub in seen:
+            return None, None
+        if len(seen) >= ALIAS_DEPTH:
+            return None, "(a chain of more than %d aliases: it may push)" % ALIAS_DEPTH
+        seen.add(sub)
+        try:
+            r = subprocess.run(["git", "-C", repo, "config", "--get", "alias." + sub],
+                               capture_output=True, text=True, timeout=5)
+        except Exception:
+            return None, None
+        if r.returncode != 0:
+            return None, None
+        text = r.stdout.strip()
+        exp = None if text.startswith("!") else tokenize(text)
+        if not exp or exp[0].startswith("-"):
+            return None, text
+        sub, tail = exp[0], exp[1:] + tail
+    return [sub] + tail, None
 
 
 def push_positionals(args):
@@ -291,19 +360,22 @@ def shell_script(toks, i):
     return None
 
 
-def find_pushes(text, cwd, depth=0, how="local"):
+def find_pushes(text, cwd, depth=0, how="local", earlier=False):
     """List of (repo_dir, remote, how, push args). how:
        local  = runs here, repo known: scan it;
        remote = runs on another machine or container: no local scan;
-       unsure = repo or command cannot be pinned down: no scan, say so."""
+       unsure = repo or command cannot be pinned down: no scan, say so;
+       alias  = a git alias that may push but cannot be read (item 28): no scan, say so.
+    earlier: an earlier part of the command line may have changed git's config (item 28, D-03)."""
     if depth > 4:
         return [(cwd, None, "unsure", [])] if PUSH_RX.search(text) else []
     segs = segments(text)
     if segs is None:
         return [(cwd, None, "unsure", [])] if PUSH_RX.search(text) else []
     found = []
+    anywhere = earlier or any(changes_config(s) for s in segs if isinstance(s, list))  # backticks run first
     for inner in re.findall(r"`([^`]*)`", text):
-        found += find_pushes(inner, cwd, depth + 1, how)
+        found += find_pushes(inner, cwd, depth + 1, how, anywhere)
     cur, stack = cwd, []
     for seg in segs:
         if seg == "(":
@@ -313,13 +385,14 @@ def find_pushes(text, cwd, depth=0, how="local"):
             cur = stack.pop() if stack else cwd
             continue
         toks = seg
+        prior, earlier = earlier, earlier or changes_config(toks)
         lead = [t for t in toks if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t)]
         if lead and lead[0] in ("cd", "pushd"):
             dest = lead[1] if len(lead) > 1 and not lead[1].startswith("-") else "~"
             cur = os.path.normpath(os.path.join(cur, os.path.expanduser(dest)))
             continue
         seg_how = "remote" if lead and base(lead[0]) in REMOTE_RUNNERS else how
-        env_git = any(re.match(r"^GIT_(DIR|WORK_TREE)=", t) for t in toks)
+        env_git = any(re.match(r"^GIT_(DIR|WORK_TREE|COMMON_DIR)=", t) for t in toks)
         skip = set()
         for i, t in enumerate(toks):
             if i in skip:
@@ -327,23 +400,35 @@ def find_pushes(text, cwd, depth=0, how="local"):
             b = base(t)
             if b in ("git", "git.exe"):
                 sub, repo, gitdir, rest = git_subcommand(toks, i, cur)
-                if sub == "push" or (sub and sub not in GIT_BUILTINS and git_alias_is_push(sub, repo)):
-                    h = seg_how
+                args, h = None, seg_how
+                if sub == "push":
+                    args = rest
+                elif sub and not is_git_command(sub):  # item 28: an alias may push (D-02, D-03)
+                    if own_config(toks, i, prior):
+                        args = []  # an alias the command sets or reads itself: it may push, unread
+                        h = "alias" if h == "local" else h
+                    else:
+                        words, unread = alias_chain(sub, repo)
+                        if words and words[0] == "push":
+                            args = words[1:] + rest  # the alias's options and the command's
+                        elif unread is not None and re.search(r"\bpush\b", unread):
+                            args = []  # a shell alias (`!...`), or one that sets git options first
+                            h = "alias" if h == "local" else h
+                if args is not None:
                     if h == "local" and (env_git or gitdir):
                         h = "unsure"
-                    found.append((repo, push_remote(rest) if sub == "push" else None, h,
-                                  rest if sub == "push" else []))
+                    found.append((repo, push_remote(args), h, args))
             elif b in SHELLS:
                 script = shell_script(toks, i)
                 if script is not None:
                     skip.add(toks.index(script, i))
-                    found += find_pushes(script, cur, depth + 1, seg_how)
+                    found += find_pushes(script, cur, depth + 1, seg_how, prior)
             elif t == "eval" and i + 1 < len(toks):
-                found += find_pushes(" ".join(toks[i + 1:]), cur, depth + 1, seg_how)
+                found += find_pushes(" ".join(toks[i + 1:]), cur, depth + 1, seg_how, prior)
                 break
             elif (" " in t or "\t" in t or "\n" in t) and PUSH_RX.search(t):
                 # quoted text: a remote command, or just words (commit message, echo)
-                found += find_pushes(t, cur, depth + 1, "remote" if seg_how == "remote" else "unsure")
+                found += find_pushes(t, cur, depth + 1, "remote" if seg_how == "remote" else "unsure", prior)
     return found
 
 
@@ -995,6 +1080,52 @@ GIT_LONG_TAKES = {"--message", "--file", "--template", "--author", "--reuse-mess
                   "--ref", "--into-name"}
 GIT_SHORT_TAKES = {"commit": "mFtCc", "tag": "mFu", "merge": "mFsX", "notes": "mFcC", "commit-tree": "mFp"}
 GIT_SHORT_OPTIONAL = {"commit": "Su", "tag": "n", "merge": "S", "notes": "", "commit-tree": "S"}
+# item 28 (D-01): git takes any unique prefix of a subcommand's long option (`--mess` for `--message`, `--tag`
+# for `--tags`), and the guard reads options by their full names. A short form of an option the guard reads,
+# or of one that takes the next word (it would move which word is read as a path, tag name or remote), is
+# denied: spell it in full. Git's own global options take no prefixes; gh takes none.
+GIT_READ_LONG = {
+    "commit": {"--message", "--file", "--template", "--trailer", "--author", "--all", "--include", "--only",
+               "--dry-run", "--pathspec-from-file", "--interactive", "--patch"},
+    "tag": {"--message", "--file", "--list", "--delete", "--verify", "--annotate", "--sign", "--local-user"},
+    "merge": {"--message", "--file", "--abort", "--quit"},
+    "notes": {"--message", "--file"},
+    "commit-tree": set(),
+    "push": {"--tags", "--all", "--mirror", "--follow-tags"} | {o for o in PUSH_OPTS_WITH_ARG if o.startswith("--")},
+}
+
+
+def abbreviated_option(kind, names):
+    """(the first long option in names that is a short form of one the guard reads, the options it may stand
+    for), or None. An exact name is never one."""
+    full = GIT_READ_LONG[kind] | (set() if kind == "push" else GIT_LONG_TAKES)
+    for n in names:
+        if n.startswith("--") and len(n) > 2 and n not in full:
+            could = sorted(f for f in full if f.startswith(n))
+            if could:
+                return n, could
+    return None
+
+
+def push_option_names(args):
+    """The option words of `git push` (the part before `=`), the values of options that take one left out."""
+    out, k = [], 0
+    while k < len(args):
+        a = args[k]
+        if a == "--":
+            break
+        if a in PUSH_OPTS_WITH_ARG:
+            k += 1
+        elif a.startswith("-"):
+            out.append(a.partition("=")[0])
+        k += 1
+    return out
+
+
+def abbreviated_deny(what, found):
+    return ("devproc (P8b): `%s` uses `%s`, git's short form of %s: git takes any unique prefix of a long "
+            "option, but the guard reads options by their full names, so its checks would miss it. Spell the "
+            "option in full." % (what, found[0], " or ".join("`%s`" % f for f in found[1])))
 # gh commands that only read. Every other gh command (group and action) asks: it writes, or may write,
 # to a shared place, and a new gh write is asked by default rather than let through (P17).
 GH_READ = {"pr": {"view", "list", "ls", "status", "diff", "checks", "checkout", "co"},
@@ -1102,19 +1233,7 @@ def cmd_start(toks):
     return None
 
 
-def git_alias(sub, repo):
-    """What a git alias runs, as words, or None."""
-    try:
-        r = subprocess.run(["git", "-C", repo, "config", "--get", "alias." + sub],
-                           capture_output=True, text=True, timeout=2)
-    except Exception:
-        return None
-    if r.returncode != 0 or r.stdout.startswith("!"):
-        return None
-    return tokenize(r.stdout.strip())
-
-
-def find_calls(text, cwd, depth=0, how="local"):
+def find_calls(text, cwd, depth=0, how="local", earlier=False):
     """git commit, tag, merge and notes calls and gh calls: list of (kind, dir, args, how, identity,
     stdin). kind is one of GIT_KINDS, "gh", or "unparsed" when the text cannot be split into commands.
     identity: what the command sets for the author (env, -c user.email=...); stdin: here-strings."""
@@ -1124,8 +1243,9 @@ def find_calls(text, cwd, depth=0, how="local"):
     if segs is None:
         return [("unparsed", cwd, [], "unsure", [], [])] if OUTWARD_RX.search(text) else []
     found = []
+    anywhere = earlier or any(changes_config(s) for s in segs if isinstance(s, list))  # backticks run first
     for inner in re.findall(r"`([^`]*)`", text):
-        found += find_calls(inner, cwd, depth + 1, how)
+        found += find_calls(inner, cwd, depth + 1, how, anywhere)
     cur, stack = cwd, []
     for seg in segs:
         if seg == "(":
@@ -1135,13 +1255,14 @@ def find_calls(text, cwd, depth=0, how="local"):
             cur = stack.pop() if stack else cwd
             continue
         toks = seg
+        prior, earlier = earlier, earlier or changes_config(toks)  # item 28 (D-03)
         lead = [t for t in toks if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t)]
         if lead and lead[0] in ("cd", "pushd"):
             dest = lead[1] if len(lead) > 1 and not lead[1].startswith("-") else "~"
             cur = os.path.normpath(os.path.join(cur, os.path.expanduser(dest)))
             continue
         seg_how = "remote" if lead and base(lead[0]) in REMOTE_RUNNERS else how
-        env_git = any(re.match(r"^GIT_(DIR|WORK_TREE)=", t) for t in toks)
+        env_git = any(re.match(r"^GIT_(DIR|WORK_TREE|COMMON_DIR)=", t) for t in toks)
         i = cmd_start(toks)
         if i is None:
             continue
@@ -1156,8 +1277,12 @@ def find_calls(text, cwd, depth=0, how="local"):
                         idn.append(m.group(3))
                 if toks[k] == sub:
                     break
-            if sub and sub not in GIT_BUILTINS and sub != "push":
-                exp = git_alias(sub, repo)
+            if sub and not is_git_command(sub):
+                if own_config(toks, i, prior):  # item 28 (D-03): an alias the command sets or reads itself, unread
+                    if seg_how != "remote":
+                        found.append(("commit", repo, rest, "unsure", idn, []))
+                    continue
+                exp, _ = alias_chain(sub, repo)  # follows an alias of an alias
                 if exp and exp[0] in GIT_KINDS:
                     sub, rest = exp[0], exp[1:] + rest
             if sub in GIT_KINDS:
@@ -1170,9 +1295,9 @@ def find_calls(text, cwd, depth=0, how="local"):
         elif b in SHELLS:
             script = shell_script(toks, i)
             if script is not None:
-                found += find_calls(script, cur, depth + 1, seg_how)
+                found += find_calls(script, cur, depth + 1, seg_how, prior)
         elif t == "eval" and i + 1 < len(toks):
-            found += find_calls(" ".join(toks[i + 1:]), cur, depth + 1, seg_how)
+            found += find_calls(" ".join(toks[i + 1:]), cur, depth + 1, seg_how, prior)
     return found
 
 
@@ -2239,7 +2364,8 @@ def outward(cmd, cwd):
             continue
         if how == "unsure":
             ask.append("devproc (P8b privacy): a commit, tag or gh call devproc cannot read "
-                       "(quoting, GIT_DIR or --git-dir): privacy scan NOT run; check its text by hand.")
+                       "(quoting, GIT_DIR or --git-dir, or a git alias the command sets or reads itself with -c, "
+                       "--config-env or GIT_CONFIG*): privacy scan NOT run; check its text by hand.")
             continue
         stdin = stdin + bodies
         if kind == "gh":
@@ -2252,6 +2378,10 @@ def outward(cmd, cwd):
                 gate = unattended_commit_gate(d, kind, rest)
                 if gate and gate not in deny:
                     deny.append(gate)
+            short = abbreviated_option(kind, [o for o, _ in git_opts(kind, rest)[0]])
+            if short:  # item 28: before the scan, which reads options by their full names
+                deny.append(abbreviated_deny("git %s" % kind, short))
+                continue
             r = git_call_hits(kind, d, rest, stdin, idn)
             if r is None:
                 continue
@@ -2479,6 +2609,15 @@ def decide(event):
         if how == "unsure":
             ask.append("push spelling devproc cannot pin to a repo (GIT_DIR, --git-dir, or quoted text): "
                        "leak scan NOT run")
+            continue
+        if how == "alias":
+            ask.append("push through a git alias devproc cannot read (a shell alias `!...`, git options before "
+                       "push, or an alias the command may set or read itself: -c, --config-env, GIT_CONFIG*, "
+                       "GIT_DIR, --git-dir): it may push; leak scan NOT run")
+            continue
+        short = abbreviated_option("push", push_option_names(pargs))
+        if short:  # item 28: the scan reads --tags, --all, --mirror, --follow-tags and the remote by full names
+            deny.append(abbreviated_deny("git push", short))
             continue
         hits, note = leak_scan(repo, "unpushed", remote, pargs)
         if hits is None:
