@@ -690,7 +690,8 @@ def set_mode(root, mode, cwd, by):
                 "and decisions and record them as auto-taken; still stop on the hard stops (security finding, shared "
                 "or production DB write, deploy or tracker Done, environment failure). Commit only after a clean "
                 "/devproc:verify made after your last change (the guard refuses otherwise). At the end, push and "
-                "open the pull request with `devproc ship --title T --body-file F`: one ask to the owner; everything "
+                "open the pull request with `devproc ship --title T --body-file F` (with --merge [--release V --notes "
+                "N] when the mandate's Range names merge and release): one ask to the owner; everything "
                 "else asks as before, and leaks are still denied. Changing git's config or hooks ends the mandate. If "
                 "something feels wrong, run `devproc pause \"<reason>\"` and tell the owner. The owner changes the mode "
                 "with /devproc:mode." % (m["task"], m["branch"], m["branch"]))

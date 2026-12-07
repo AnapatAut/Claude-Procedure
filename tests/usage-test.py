@@ -121,10 +121,30 @@ MODE_MUST = [
     ("rule", "recommends the cleanest mode for the task", "the rule names the reading"),
     ("rule", "After a pause the previous mode comes first", "the rule keeps the pause case"),
     ("guide", "(skill `/devproc:decision`, Mode question)", "the guide points to the reading"),
+    # items 39 + 41: the Mode question once per task, the whole task by default, the end in the one ship ask
+    ("decision", "every mode covers the whole task", "decision: the Mandate is the whole task"),
+    ("decision", "The Mode question is asked once per task", "decision: Mode asked once"),
+    ("start", "the Recommended set is the whole task", "start: the Mandate is the whole task"),
+    ("start", "This is the task's one Mode question", "start: Mode asked once"),
+    ("start", "a typed answer that does not name a range switches nothing", "start: a typed non-range switches nothing"),
+    ("start", "with `--merge [--release <version> --notes <file>]` when the Range names merge and release",
+     "start: the end in ship"),
+    ("mode", "a typed answer that does not name a range switches nothing", "mode: a typed non-range switches nothing"),
+    ("rule", "The Mode question is asked once per task", "the rule: Mode asked once"),
+    ("rule", "a merge or release the task ends with is in the run (`devproc ship --merge`), not a pause",
+     "the rule: a merge is no pause"),
+    ("rule", "A Mandate answer counts only when it is an offered set", "the rule: the Mandate answer check"),
+    ("rule", "fast-forwards main (or `--base`) on origin to the shipped commit (a plain push, no force",
+     "the rule: ship --merge, no force"),
+    ("guide", "[--merge] [--release V --notes N]", "the guide names ship's end options"),
+    ("guide", "The Mode question is asked once per task", "the guide: Mode asked once"),
 ]
 MODE_MUST_NOT = [
     ("start", "`Step-gated (devproc)` (default, recommended)", "start always recommends step-gated"),
     ("mode", "with no argument, the current mode first", "mode recommends the current mode"),
+    ("rule", "Never push main or another branch, never force-push", "the rule still forbids every push of main"),
+    ("start", "the owner may type any other", "start takes any typed Mandate"),
+    ("mode", "the owner may type any other", "mode takes any typed Mandate"),
 ]
 
 
@@ -215,6 +235,13 @@ def main(argv):
         "`Step-gated (devproc)`, `Autonomous", "`Step-gated (devproc)` (default, recommended), `Autonomous", 1)))
     mplants.append(("mode recommends the current mode again", "mode", texts["mode"].replace(
         "else, and with no argument,", "else, with no argument, the current mode first, and", 1)))
+    # items 39 + 41: the old texts put back
+    mplants.append(("the rule forbids every push of main again", "rule", texts["rule"].replace(
+        "Never push main or another branch any other way, never force-push",
+        "Never push main or another branch, never force-push", 1)))
+    for k in ("start", "mode"):
+        mplants.append(("%s takes any typed Mandate again" % k, k, texts[k].replace(
+            "The owner may type another range", "the owner may type any other", 1)))
     for name, key, text in mplants:
         changed = dict(texts, **{key: text})
         caught = text != texts[key] and check_mode(changed) != mproblems

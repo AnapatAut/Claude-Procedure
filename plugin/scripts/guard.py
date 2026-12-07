@@ -50,7 +50,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.21"
+VERSION = "0.2.22"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary

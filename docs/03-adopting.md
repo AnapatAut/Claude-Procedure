@@ -91,6 +91,8 @@ Direct push to the default branch stays the default flow: devproc gates and scan
 3. Merge locally, never on GitHub: `git switch main && git merge --ff-only <branch>` (or `--no-ff`), then the gated `git push`. Everything that reaches the default branch is then scanned locally, the SHAs in item notes stay valid, and structure and behaviour commits stay apart. GitHub documents that it marks the PR merged when its commits reach the base branch.
 4. Delete the branch on a go: `git branch -d <branch>`, `git push origin --delete <branch>`.
 
+In unattended mode, when the mandate's Range names merge (and release), steps 1 to 3 and the release are one ask (since 0.2.22): `devproc ship --title <subject> --body-file <file> --merge [--release <version> --notes <file>]` pushes the branch, opens the PR, fast-forwards main on origin to the same commit (a plain push: a main that moved stops it, nothing is forced) and tags, pushes and releases that commit. Nothing is merged on GitHub; GitHub marks the PR merged when its commit reaches main.
+
 `gh pr merge` (and a merge through the API or an MCP tool) counts as a push: the guard asks every time. Keep the devproc-reviewer's reports local; a PR body may carry one scanned summary line. A free private repository cannot enforce a PR flow (no branch protection or rulesets), so it is a habit, not a lock.
 
 ## Safety of the installer
@@ -116,7 +118,9 @@ Direct push to the default branch stays the default flow: devproc gates and scan
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-06, version 0.2.21)
+## Test evidence (2026-12-07, version 0.2.22)
+
+0.2.22: one ask per task (items 39 and 41). `devproc ship --merge [--release V --notes N]` ends an unattended task in its one ask: push, pull request, fast-forward of main, tag, tag push and GitHub release; the Mode question is asked once per task, the Mandate defaults to the whole task, and a typed Mandate answer that is no range (a question, a remark) switches nothing. Guard self-test 612/612, unattended test 153/153 with 125 planted defects caught, usage test with 54 planted changes caught, all 304 guard planted defects caught; three review rounds on the ship end, two on the Mandate check.
 
 0.2.21: the Mode question recommends the cleanest mode for the task (item 38). Before, `/devproc:start` always recommended step-gated. Now the question says in one line each whether autonomous and unattended are clean for this task, and why; when unsure it recommends the safer mode. Unattended is not clean when the task touches security code or devproc's own gate, mode or stop rules, has a ruling you should make, or has a hard stop in range. The usage test checks each condition, with 38 planted changes reported.
 

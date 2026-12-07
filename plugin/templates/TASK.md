@@ -23,5 +23,5 @@ Each `TEMP-REMOVE` marker: file, reason, removed in which step. Empty before clo
 - Range:
 - Retry budget: 2 fix attempts per red check
 - Commits need a word: yes (unattended: no, after a clean verify)
-- Push or merge on GitHub: never without a go (unattended: `devproc ship` asks once for push + pull request; never a merge)
+- Push or merge on GitHub: never without a go (unattended: `devproc ship` asks once for push + pull request; when the Range names merge and release, the same one ask also covers the fast-forward of main, the tag and the GitHub release; never a merge on GitHub)
 - Extra stops:
