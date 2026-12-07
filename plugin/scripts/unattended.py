@@ -624,6 +624,28 @@ def mandate_text(answer):
     return t or None
 
 
+# a typed Mandate answer counts only when it names a range: "units 1-4", "unit 3", "all units", "the whole task"
+# (item 41, F-25); a question ("?", or a question word first) or a "no"/"not" before the range is no range
+NAMES_RANGE = re.compile(r"(?i)\bunits?[ \t]*\d|\ball[ \t]+units\b|\b(?:whole|entire|full)[ \t]+task\b")
+# "do", "will" and "may" are left out: "Do units 1-4" is an order (a question with them has its "?")
+ASKS = re.compile(r"(?i)^\W*(?:what|why|how|which|who|when|where|can|could|should|would|shall|does|did|is|are|"
+                  r"was|must)\b")
+# phone keyboards type ’ for the apostrophe
+NEGATES_RANGE = re.compile(r"(?i)\b(?:no|not|never|without|cannot|(?:do|does|did|wo|ca|should|would|could|is|are|was|"
+                           r"were|must|need)n['’]?t)\b[^·,;]*\b(?:units?|task)\b")
+
+
+def mandate_is_range(question, answer):
+    """The owner's Mandate answer is one of the question's offered labels, or typed text that names a range and
+    neither asks nor negates it."""
+    text = mandate_text(answer)
+    if text is None:
+        return False
+    offered = {mandate_text(o.get("label")) for o in (question.get("options") or []) if isinstance(o, dict)}
+    return text in offered or ("?" not in text and not ASKS.search(text) and not NEGATES_RANGE.search(text)
+                               and bool(NAMES_RANGE.search(text)))
+
+
 def now():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -903,8 +925,8 @@ def hook(raw):
     given = [answers.get(q.get("question")) for q in questions if isinstance(q, dict) and q.get("header") == HEADER]
     pushes = [(q, answers.get(q.get("question"))) for q in questions
               if isinstance(q, dict) and q.get("header") == PUSH_HEADER]
-    mandates = [answers.get(q.get("question")) for q in questions
-                if isinstance(q, dict) and q.get("header") == MANDATE_HEADER]
+    mandate_qs = [q for q in questions if isinstance(q, dict) and q.get("header") == MANDATE_HEADER]
+    mandates = [answers.get(q.get("question")) for q in mandate_qs]
     posts = [(q, answers.get(q.get("question"))) for q in questions
              if isinstance(q, dict) and q.get("header") == POST_HEADER]
     if not given and not pushes and not mandates and not posts:  # most choice prompts: no git call at all
@@ -923,6 +945,11 @@ def hook(raw):
     elif mandates and picked[0] != "step-gated" and (len(mandates) != 1 or mandate_text(mandates[0]) is None):
         note = ("devproc: could not switch to %s mode: the prompt needs exactly one answered Mandate question. The "
                 "mode is unchanged." % picked[0])
+    elif mandates and picked[0] != "step-gated" and not mandate_is_range(mandate_qs[0], mandates[0]):
+        # item 41 (F-25): a typed question or remark is not a range; it never becomes the Range line
+        note = ("devproc: could not switch to %s mode: the Mandate answer is neither an offered set nor a range of "
+                "units or the task (it reads: %s). The mode is unchanged: answer the owner, then ask the pair again."
+                % (picked[0], json.dumps(mandate_text(mandates[0])[:120])))
     else:
         old = None
         try:

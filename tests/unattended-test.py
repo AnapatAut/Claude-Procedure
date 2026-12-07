@@ -113,6 +113,18 @@ MUTANTS = [
     ("empty mandate accepted", " or mandate_text(mandates[0]) is None):", "):"),
     ("two Mandate answers accepted", "(len(mandates) != 1 or mandate_text", "(False or mandate_text"),
     ("a Mandate answer alone said nothing", 'recorded." if mandates else None)', 'recorded." if False else None)'),
+    # item 41 (F-25)
+    ("41 any Mandate text taken", 'and not mandate_is_range(mandate_qs[0], mandates[0]):', "and False:"),
+    ("41 a typed question taken", '("?" not in text and not ASKS', '(True and not ASKS'),
+    ("41 a question word first taken", "and not ASKS.search(text) and", "and"),
+    ("41 a phone apostrophe not read", "need)n['’]?t)", "need)n'?t)"),
+    ("41 'do' read as a question", "shall|does|did|is|are|", "shall|do|does|did|is|are|"),
+    ("41 a negated range taken", "and not NEGATES_RANGE.search(text)\n", "\n"),
+    ("41 'unit N' not a range", r'r"(?i)\bunits?[ \t]*\d|\ball', r'r"(?i)\bxunits?[ \t]*\d|\ball'),
+    ("41 'all units' not a range", r'|\ball[ \t]+units\b|', r'|\bxall[ \t]+units\b|'),
+    ("41 'whole task' not a range", r'|\b(?:whole|entire|full)[ \t]+task\b")', r'|\bx(?:whole|entire|full)[ \t]+task\b")'),
+    ("41 an offered label not taken", "return text in offered or (", "return False or ("),
+    ("41 no range needed in typed text", 'and bool(NAMES_RANGE.search(text)))', 'and True)'),
     ("old Range not in the gate line", '"; was: %s" % old if old else ""', '""'),
     ("Range line not replaced in place", "    if old:\n        s = RANGE_SUB.sub", "    if False:\n        s = RANGE_SUB.sub"),
     ("mandate gate line not written", '                gate_line(root, task, "mandate: ', '                (root, task, "mandate: '),
@@ -824,14 +836,15 @@ def cases(script):
               and "t0ken" not in decisions_md(d), out)
         # item 35 (D-02): Mode + Mandate in one prompt; the owner's Mandate answer becomes the Range, then the switch
         def mm_ev(d, mode="Autonomous (devproc)", mandates=("Units 1-5 to commit ask (Recommended)",),
-                  with_mode=True):
+                  with_mode=True, offered=()):
             qs, ans = [], {}
             if with_mode:
                 qs.append({"question": "Which mode?", "header": "Mode", "options": []})
                 ans["Which mode?"] = mode
             for i, m in enumerate(mandates):
                 q = "Mandate %d?" % i
-                qs.append({"question": q, "header": "Mandate", "options": []})
+                qs.append({"question": q, "header": "Mandate",
+                           "options": [{"label": o, "description": "x"} for o in offered]})
                 ans[q] = m
             return json.dumps({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": d,
                                "tool_input": {"questions": qs}, "tool_response": {"questions": qs, "answers": ans}})
@@ -902,6 +915,42 @@ def cases(script):
         check("35 a refused switch leaves the Range as it was, no mandate gate line", rc == 0 and mandate(d) is None
               and "- Range:\n" in task_md(d) and "could not switch" in out and "mandate:" not in decisions_md(d),
               task_md(d) + out)
+        # item 41 (F-25): only an offered set or a typed range becomes the Range
+        for name, answer, offered, on in (
+                ("mm12", "what is this question again?  why are we asking", (), False),
+                ("mm13", "go ahead", (), False),
+                ("mm14", "units 1-3?", (), False),
+                ("mm15", "Merge and release (Recommended)", ("Merge and release (Recommended)", "Stop at PR"), True),
+                ("mm16", "the whole task", (), True),
+                ("mm17", "all units to close ask", (), True),
+                # review of Unit 4: one accepted case per pattern, and sentences that name a unit but ask or negate
+                ("mm18", "units 1-3", (), True),
+                ("mm19", "all units", (), True),
+                ("mm20", "Units 1-4 to commit ask · retries 2 · no extra stops", (), True),
+                ("mm21", "what does unit 2 mean", (), False),
+                ("mm22", "no, not unit 3", (), False),
+                ("mm23", "I dont want to commit yet", (), False),
+                ("mm24", "stop, I do not want the whole task", (), False),
+                # review round 2 of Unit 4: a phone's ’, and an order that starts with "Do"
+                ("mm26", "don’t run units 3-4", (), False),
+                ("mm27", "I won’t approve units 1-4 yet", (), False),
+                ("mm28", "Do units 1-4, then stop", (), True)):
+            d = project(root, name)
+            task_md(d, template)
+            rc, out = run(script, ["--hook"], d, mm_ev(d, mandates=(answer,), offered=offered))
+            t = task_md(d)
+            if on:
+                check("41 Mandate %r: switched, Range written" % answer, rc == 0
+                      and mandate(d, "AUTONOMOUS") is not None and "(the owner's Mandate answer at" in t, out)
+            else:
+                check("41 Mandate %r: no switch, Range empty, said" % answer, rc == 0
+                      and mandate(d, "AUTONOMOUS") is None and "- Range:\n" in t
+                      and "neither an offered set nor a range" in out and "mandate:" not in decisions_md(d), out)
+        d = project(root, "mm25")  # unattended, with a Range already there: a refused answer leaves both as they were
+        task_md(d, template.replace("- Range:\n", "- Range: units 1-2\n"))
+        rc, out = run(script, ["--hook"], d, mm_ev(d, mode=LABEL, mandates=("why are we asking",)))
+        check("41 unattended + a typed question: no switch, the old Range kept", rc == 0 and mandate(d) is None
+              and "- Range: units 1-2\n" in task_md(d) and "neither an offered set nor a range" in out, out)
         # item 35: the owner's Post click writes a one-time pass for exactly the post its line names
         sha_ = "ab" * 32
 
