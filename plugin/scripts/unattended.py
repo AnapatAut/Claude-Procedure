@@ -7,8 +7,12 @@ the task branch and open its PR.
     devproc push [--dry-run]                 (push the task branch to origin's recorded push URL)
     devproc pr --title T --body-file F [--base B] [--draft] [--dry-run]
                                              (open the task branch's pull request on origin's recorded repo)
-    devproc ship --title T --body-file F [--base B] [--draft] [--dry-run]
-                                             (push, then open the pull request: one command, one ask)
+    devproc ship --title T --body-file F [--base B] [--draft] [--merge] [--release V --notes N] [--dry-run]
+                                             (push, then open the pull request: one command, one ask; --merge
+                                              then fast-forwards main (or B) on origin to the shipped commit,
+                                              --release then tags it vV, pushes the tag and creates the GitHub
+                                              release with the notes file; both only when the mandate's Range
+                                              names them)
     unattended.py --hook                     (PostToolUse hook on the choice prompt; event on stdin: the Mode
                                               and Push answers)
 `devproc-unattended` is the old name of the same command (status, push, pr, ship), kept for one release.
@@ -102,8 +106,19 @@ def clean_env():
 
 
 def git(cwd, *args):
+    # a timeout raises (subprocess.TimeoutExpired): some callers read None as "nothing found", so a timeout must
+    # never look like None (review of items 39 + 41); ship turns it into a clean stop
     r = subprocess.run(["git", "-C", cwd] + list(args), capture_output=True, text=True, timeout=20, env=clean_env())
     return r.stdout.strip() if r.returncode == 0 else None
+
+
+def git_list(cwd, *args):
+    """A git read whose exit 1 means "none" (git config --get-regexp): its output, "" for none; any other failure
+    raises Refused, so a check that could not run never passes."""
+    r = subprocess.run(["git", "-C", cwd] + list(args), capture_output=True, text=True, timeout=20, env=clean_env())
+    if r.returncode not in (0, 1):
+        raise Refused("could not read git's settings (git %s: exit %d)" % (args[0], r.returncode))
+    return r.stdout.strip() if r.returncode == 0 else ""
 
 
 def devproc_root(cwd):
@@ -225,13 +240,7 @@ def run(cmd, cwd, dry):
 
 def push(root, cwd, dry):
     m = valid(root, cwd)
-    rewrites = git(cwd, "config", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$") or ""
-    if any(v and m["pushurl"].startswith(v) for v in (ln.split(" ", 1)[-1] for ln in rewrites.splitlines())):
-        raise Refused("a url.*.insteadOf rule would rewrite the push URL")
-    # git reads remote.<URL>.* (pushurl, receivepack, vcs) even for a push to an explicit URL
-    named = git(cwd, "config", "--name-only", "--get-regexp", r"^remote\.") or ""
-    if any(re.search(r"[:/]", ln[len("remote."):ln.rindex(".")]) for ln in named.splitlines() if ln.count(".") >= 2):
-        raise Refused("a remote is configured under a URL (remote.<URL>.*): it could send the push elsewhere")
+    push_checks(cwd, m)
     rc = run(["git", "push", "--no-follow-tags", "--recurse-submodules=no", m["pushurl"],
               "HEAD:refs/heads/" + m["branch"]], cwd, dry)
     if rc == 0 and not dry:  # keeps the guard's leak scan to what is new next time
@@ -241,7 +250,12 @@ def push(root, cwd, dry):
 
 def pr_cmd(root, cwd, args, prog):
     """The exact gh command for the task branch's pull request; every argument is checked here."""
-    p = argparse.ArgumentParser(prog="devproc " + prog)
+    # the guard reads the same words the ask shows: no abbreviated options, no --option=value (review of items
+    # 39 + 41: `--ba production` or `--base=production` would merge where the ask did not say)
+    odd = [a for a in args if a.startswith("--") and "=" in a]
+    if odd:
+        raise Refused("write each option and its value as two words, not %s" % odd[0])
+    p = argparse.ArgumentParser(prog="devproc " + prog, allow_abbrev=False)
     p.add_argument("--title", required=True)
     p.add_argument("--body-file", required=True)
     p.add_argument("--base")
@@ -263,9 +277,191 @@ def pr(root, cwd, args, dry):
     return run(pr_cmd(root, cwd, args, "pr"), cwd, dry)
 
 
+RELEASE_VERSION = re.compile(r"^[0-9]+(?:\.[0-9]+){1,3}(?:-[0-9A-Za-z.]+)?$")
+PLUGIN_JSONS = ("plugin/.claude-plugin/plugin.json", ".claude-plugin/plugin.json")
+# a tagger address that names no one: the guard's own rule (guard.py builtin_allowed, EMAIL_OK_DOMAIN)
+TAGGER_OK = re.compile(r"^(?:no-?reply@[^@\s]+|[^@\s]+@(?:[^@\s]+\.)?users\.noreply\.github\.com)$")
+# words that turn a Range part into "not this": "no merge", "never release", "everything except merge"
+NEGATION = re.compile(r"\b(?:no|not|never|without|nor|skip|don'?t|except|excluding|but)\b")
+
+
+def range_names(rng, word):
+    """True when a part of the Range (split at · , and ;) names the word and does not negate it; "no tag/release"
+    is one part, so its "no" counts for both."""
+    return any(re.search(r"\b%s\b" % word, part) and not NEGATION.search(part) for part in re.split(r"[·,;]", rng))
+
+
+def release_title(cwd, sha, ghrepo, version):
+    """The tag message and the release title: the plugin's name at that commit, else the GitHub repo's name (both
+    public already; never the local folder's name). The guard shows the same title in its ask."""
+    name = (ghrepo or "").rsplit("/", 1)[-1] or "release"
+    for p in PLUGIN_JSONS:
+        text = git(cwd, "show", "%s:%s" % (sha, p))
+        if text:
+            try:
+                n = json.loads(text).get("name")
+            except (ValueError, AttributeError):
+                n = None
+            name = n if isinstance(n, str) and re.match(r"^[A-Za-z0-9._-]+$", n) else name
+            break
+    return "%s %s" % (name, version)
+
+
+def push_checks(cwd, m):
+    """Git settings that would send a push to the mandate's URL elsewhere: every push ship makes checks them."""
+    rewrites = git_list(cwd, "config", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$")
+    if any(v and m["pushurl"].startswith(v) for v in (ln.split(" ", 1)[-1] for ln in rewrites.splitlines())):
+        raise Refused("a url.*.insteadOf rule would rewrite the push URL")
+    # git reads remote.<URL>.* (pushurl, receivepack, vcs) even for a push to an explicit URL
+    named = git_list(cwd, "config", "--name-only", "--get-regexp", r"^remote\.")
+    if any(re.search(r"[:/]", ln[len("remote."):ln.rindex(".")]) for ln in named.splitlines() if ln.count(".") >= 2):
+        raise Refused("a remote is configured under a URL (remote.<URL>.*): it could send the push elsewhere")
+
+
+def range_text(root, task):
+    try:
+        with open(task_file(root, task), encoding="utf-8") as f:
+            m = RANGE_LINE.search(f.read())
+    except OSError:
+        return ""
+    return (m.group(1) or "").strip() if m else ""
+
+
+def ship_opts(args):
+    """ship's own options (items 39 + 41): --merge, --release V, --notes FILE; the rest are the pull request's."""
+    rest, o = [], {"merge": False, "release": None, "notes": None}
+    k = 0
+    while k < len(args):
+        a = args[k]
+        if a == "--merge":
+            o["merge"] = True
+        elif a in ("--release", "--notes"):
+            if k + 1 >= len(args):
+                raise Refused("%s needs a value" % a)
+            o[a[2:]] = args[k + 1]
+            k += 1
+        else:
+            rest.append(a)
+        k += 1
+    return rest, o
+
+
+def check_end(root, cwd, m, o, base):
+    """Check --merge and --release before anything is pushed; returns the facts the steps use."""
+    if not o["merge"] and not o["release"] and not o["notes"]:
+        return None
+    task = open_task(root)
+    rng = range_text(root, task).lower()
+    # D-03: the owner's Mandate answer names the end at the start of the task. The agent can edit TASK.md, so this
+    # is a hint against a slip, not a control: the owner's one ask, which names MERGE and RELEASE, is the control
+    if o["merge"] and not range_names(rng, "merge"):
+        raise Refused("--merge: the mandate's Range does not name merge (the owner's Mandate answer decides it)")
+    if o["release"] or o["notes"]:
+        if not (o["release"] and o["notes"] and o["merge"]):
+            raise Refused("--release needs --notes FILE and --merge")
+        if not range_names(rng, "release"):
+            raise Refused("--release: the mandate's Range does not name release")
+        if not RELEASE_VERSION.match(o["release"]):
+            raise Refused("odd release version %r" % o["release"])
+        if not os.path.isfile(os.path.join(cwd, o["notes"])):
+            raise Refused("no such notes file: %s" % o["notes"])
+    sha = git(cwd, "rev-parse", "--verify", "-q", "HEAD")
+    if not sha:
+        raise Refused("no commit to ship")
+    tag = None
+    if o["release"]:
+        tag = "v" + o["release"]
+        # the tag records the tagger: only a noreply address leaves the machine (20-safety, privacy)
+        ident = git(cwd, "var", "GIT_COMMITTER_IDENT") or ""
+        mail = re.search(r"<([^>]*)>", ident)
+        if not mail or not TAGGER_OK.match(mail.group(1).lower()):
+            raise Refused("the tag would record a tagger address that is not a noreply address")
+        if git(cwd, "rev-parse", "--verify", "-q", "refs/tags/" + tag):
+            raise Refused("the tag %s exists already" % tag)
+        for p in PLUGIN_JSONS:  # a plugin's version must be the one released
+            text = git(cwd, "show", "%s:%s" % (sha, p))
+            if text:
+                try:
+                    v = json.loads(text).get("version")
+                except (ValueError, AttributeError):
+                    v = None
+                if v != o["release"]:
+                    raise Refused("%s says version %r at %s, not %s" % (p, v, sha[:12], o["release"]))
+                break
+    # look at origin before anything is pushed: a push to a base that does not exist would create it, and a tag
+    # only on origin would stop the run after the merge
+    remote = git(cwd, "ls-remote", m["pushurl"], "refs/heads/" + base, *(["refs/tags/" + tag] if tag else []))
+    if remote is None:
+        raise Refused("could not read origin's branches and tags (git ls-remote failed)")
+    refs = [ln.split("\t", 1)[-1] for ln in remote.splitlines()]
+    if "refs/heads/" + base not in refs:
+        raise Refused("origin has no branch %s: --merge only fast-forwards a branch that exists (give --base)"
+                      % base)
+    if tag and "refs/tags/" + tag in refs:
+        raise Refused("the tag %s exists already on origin" % tag)
+    # the title the guard's ask showed, fixed now: nothing read after the merge can change it
+    title = release_title(cwd, sha, m["ghrepo"], o["release"]) if tag else None
+    return {"sha": sha, "base": base, "tag": tag, "title": title}
+
+
+def merge_main(cwd, m, end, dry):
+    """Fast-forward the base branch on origin to the shipped commit: a plain push without force, so the remote
+    takes it only as a fast-forward; a base that moved stops here."""
+    base = end["base"]
+    push_checks(cwd, m)
+    old = git(cwd, "rev-parse", "--verify", "-q", "refs/remotes/origin/" + base)
+    rc = run(["git", "push", "--no-follow-tags", "--recurse-submodules=no", m["pushurl"],
+              "%s:refs/heads/%s" % (end["sha"], base)], cwd, dry)
+    if rc:
+        print("devproc: %s on origin was NOT fast-forwarded to %s (it moved, or the push failed): merge it by "
+              "hand. The branch and the pull request are there. Do not run ship again." % (base, end["sha"][:12]),
+              file=sys.stderr)
+        return rc
+    if not dry:
+        git(cwd, "update-ref", "refs/remotes/origin/" + base, end["sha"])
+        # the local base follows only when it was where origin's was, the move is a fast-forward, and no
+        # worktree has it checked out (its files would show the shipped changes reversed); never reset
+        out = git(cwd, "worktree", "list", "--porcelain")
+        checked_out = out is None or ("branch refs/heads/" + base) in out.splitlines()  # unread: as checked out
+        if (old and not checked_out and git(cwd, "rev-parse", "--verify", "-q", "refs/heads/" + base) == old
+                and git(cwd, "merge-base", "--is-ancestor", old, end["sha"]) is not None):
+            git(cwd, "update-ref", "refs/heads/" + base, end["sha"], old)
+        elif git(cwd, "rev-parse", "--verify", "-q", "refs/heads/" + base) not in (None, end["sha"]):
+            print("devproc: the local %s was left where it is: `git pull` it when you are ready." % base)
+    return 0
+
+
+def release(cwd, m, end, o, dry):
+    """An annotated tag at the shipped commit, the tag pushed, the GitHub release with the notes file."""
+    tag, title = end["tag"], end["title"]
+    push_checks(cwd, m)
+    for cmd in (["git", "tag", "-a", tag, "-m", title, end["sha"]],
+                ["git", "push", "--no-follow-tags", "--recurse-submodules=no", m["pushurl"],
+                 "refs/tags/%s:refs/tags/%s" % (tag, tag)],
+                ["gh", "release", "create", tag, "--repo", m["ghrepo"], "--title", title, "--notes-file", o["notes"],
+                 "--verify-tag"]):
+        rc = run(cmd, cwd, dry)
+        if rc:
+            print("devproc: the release stopped at `%s` (exit %d); %s is merged. Finish the release by hand. "
+                  "Do not run ship again." % (shlex.join(cmd), rc, end["base"]), file=sys.stderr)
+            return rc
+    return 0
+
+
 def ship(root, cwd, args, dry):
-    """Push the task branch, then open its pull request. The PR is checked first, so a bad argument pushes nothing."""
+    """Push the task branch, then open its pull request; with --merge, fast-forward main to it; with --release,
+    tag and release it. Everything is checked first, so a bad argument pushes nothing."""
+    args, o = ship_opts(args)
     cmd = pr_cmd(root, cwd, args, "ship")
+    base = cmd[cmd.index("--base") + 1] if "--base" in cmd else "main"
+    try:
+        end = check_end(root, cwd, valid(root, cwd), o, base)
+    except subprocess.TimeoutExpired as e:
+        raise Refused("git timed out (%s); nothing was pushed" % shlex.join(e.cmd[3:5]))
+    if end and "--draft" in cmd:
+        raise Refused("--merge merges now: a draft pull request is not ready to merge")
+    if end and "--base" not in cmd:  # the pull request's base is the branch the merge fast-forwards
+        cmd += ["--base", base]
     rc = push(root, cwd, dry)
     if rc:
         return rc
@@ -274,6 +470,19 @@ def ship(root, cwd, args, dry):
         print("devproc: the branch was pushed, but the pull request was NOT opened (gh exit %d). "
               "Do not run ship again: fix the cause, then open it with `devproc pr`." % rc,
               file=sys.stderr)
+        return rc
+    if end:
+        try:
+            m = valid(root, cwd)
+            rc = merge_main(cwd, m, end, dry)
+            if rc or not end["tag"]:
+                return rc
+            rc = release(cwd, m, end, o, dry)
+        except (subprocess.TimeoutExpired, Refused) as e:
+            print("devproc: stopped after the pull request was opened (%s). Look at %s and the tags on origin "
+                  "before anything else, and finish by hand. Do not run ship again."
+                  % (e if isinstance(e, Refused) else "git timed out", end["base"]), file=sys.stderr)
+            return 1
     return rc
 
 

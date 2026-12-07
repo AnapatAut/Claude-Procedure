@@ -1903,6 +1903,22 @@ def switch_sub(seg, k):
     return next((a for a in seg[k + 1:] if not a.startswith("-")), None)
 
 
+def release_title_at(cwd, ghrepo, version):
+    """The release title `devproc ship --release` gives (unattended.py release_title): the plugin's name at HEAD,
+    else the GitHub repo's name; the ask shows it and the privacy scan reads it."""
+    name = (ghrepo or "").rsplit("/", 1)[-1] or "release"
+    for p in ("plugin/.claude-plugin/plugin.json", ".claude-plugin/plugin.json"):
+        r = git(cwd, "show", "HEAD:" + p)
+        if r.returncode == 0:
+            try:
+                n = json.loads(r.stdout.decode(errors="replace")).get("name")
+            except (ValueError, AttributeError):
+                n = None
+            name = n if isinstance(n, str) and re.match(r"^[A-Za-z0-9._-]+$", n) else name
+            break
+    return "%s %s" % (name, version)
+
+
 def mandate_cmd(cmd, cwd):
     """The decision for `devproc push|pr|ship` (or its old name devproc-unattended): one ask that says what goes where (D-10: the push and
     the pull request always need the owner's go, also in unattended mode), a deny on a leak or a privacy hit, or
@@ -1955,18 +1971,40 @@ def mandate_cmd(cmd, cwd):
         return ("ask", head + push_text + ". The push needs the owner's explicit go, also in unattended mode.")
     take = {"--title", "--body-file", "--base"}
     words, k2, title = ["gh", "pr", "create", "--head", branch], 0, ""
+    merge, version, notes, base = False, None, None, "main"
     while k2 < len(args):
         a = args[k2]
         if a in take and k2 + 1 < len(args):
             words += [a, args[k2 + 1]]
             title = args[k2 + 1] if a == "--title" else title
+            base = args[k2 + 1] if a == "--base" else base
             k2 += 2
         elif a == "--draft":
             k2 += 1
+        elif sub == "ship" and a == "--merge":  # items 39 + 41: the end of the task in the same one ask
+            merge = True
+            k2 += 1
+        elif sub == "ship" and a in ("--release", "--notes") and k2 + 1 < len(args):
+            version, notes = (args[k2 + 1], notes) if a == "--release" else (version, args[k2 + 1])
+            k2 += 2
+        elif sub == "ship":  # the one ask must name all ship does: a form it cannot read is refused, not asked
+            return ("deny", head + "`devproc ship` takes --title T, --body-file F, --base B, --draft, --merge and "
+                    "--release V --notes N only, each option and its value as two words (not %s)."
+                    % json.dumps(a[:60]))
         else:
             return ("ask", head + "`devproc %s` takes --title, --body-file, --base and --draft only. "
                     "It needs the owner's explicit go." % sub)
+    if (version or notes) and not (version and notes and merge):
+        return ("deny", head + "`devproc ship --release V` needs --notes N and --merge too.")
+    if merge and "--draft" in args:
+        return ("deny", head + "`devproc ship --merge` merges now: a draft pull request is not ready to merge.")
+    rel_title = ""
+    if version:
+        rel_title = release_title_at(cwd, m.get("ghrepo"), version)
     pdeny, _ = outward(" ".join(shlex.quote(w) for w in words), cwd)
+    if not pdeny and notes:
+        pdeny, _ = outward(" ".join(shlex.quote(w) for w in ["gh", "release", "create", "v" + (version or ""),
+                                                             "--title", rel_title, "--notes-file", notes]), cwd)
     if pdeny:
         return ("deny", "\n".join(pdeny))
     if dry:
@@ -1977,8 +2015,21 @@ def mandate_cmd(cmd, cwd):
     pr_text = ("open the pull request of %s on %s (title, as the agent wrote it: %s). Privacy scan of its text: "
                "clean" % (branch, m.get("ghrepo") or "origin's repo", shown))
     if sub == "ship":
-        return ("ask", head + push_text + "; then " + pr_text + ". Push and pull request need the owner's explicit "
-                "go, once, also in unattended mode.")
+        end = ""
+        if merge:
+            r = git(cwd, "rev-parse", "--verify", "-q", "HEAD")
+            sha = r.stdout.decode(errors="replace").strip()[:12] if r.returncode == 0 else "HEAD"
+            shown_base = json.dumps(base)  # whole: devproc refuses any name but [A-Za-z0-9._/-]
+            end += ("; then MERGE: fast-forward %s on origin to %s (a plain push, no force: the remote takes it only "
+                    "as a fast-forward)" % (shown_base, sha))
+        if version:
+            shown_v = json.dumps(" ".join(version.split())[:40])
+            shown_n = json.dumps(" ".join(notes.split())[:120])
+            end += ("; then RELEASE: tag v%s at that commit, push the tag, and create the GitHub release titled %s "
+                    "with the notes file %s (privacy scan of the title and notes: clean)"
+                    % (shown_v.strip('"'), json.dumps(rel_title[:120]), shown_n))
+        return ("ask", head + push_text + "; then " + pr_text + end + ". All of it needs the owner's explicit go, "
+                "once, also in unattended mode.")
     return ("ask", head + pr_text + ". The pull request needs the owner's explicit go, also in unattended mode.")
 
 

@@ -257,7 +257,7 @@ MUTANTS = [
     ('ship not routed to the push/PR check', 'if seg is not None and switch_sub(seg, k) in ("push", "pr", "ship")]', 'if seg is not None and switch_sub(seg, k) in ("push", "pr")]'),
     # review round 1 (A-005): the first form left `note` unset for ship, a crash, not a skipped scan
     ('ship skips the leak scan', '    if sub in ("push", "ship"):\n        hits, note = leak_scan', '    if sub == "ship":\n        hits, note = [], "not run"\n    if sub == "push":\n        hits, note = leak_scan'),
-    ('ship ask leaves out the PR', 'push_text + "; then " + pr_text + ". Push', 'push_text + ". Push'),
+    ('ship ask leaves out the PR', 'push_text + "; then " + pr_text + end', 'push_text + end'),
     ('ship ask leaves out the push', '        return ("ask", head + push_text + "; then "', '        return ("ask", head + "then "'),
     ('PR title shown unquoted', '    shown = json.dumps(shown[:100] + ("..." if len(shown) > 100 else ""))', '    shown = title'),
     # item 25 / 27 (0.2.16): the switch files, the command's name, other PermissionRequest hooks
@@ -387,6 +387,20 @@ MUTANTS = [
     ('commit+push: parent not compared',
      '\n                or (pass_git(cwd, "rev-list", "--parents", "-n", "1", sha) or "").split() != [sha, nxt.get("parent")]):',
      '):'),
+    # items 39 + 41: ship --merge --release in the same one ask, each step named
+    ('end: the merge not named', '        if merge:\n            r = git(cwd, "rev-parse"', '        if False:\n            r = git(cwd, "rev-parse"'),
+    ('end: the release not named', '        if version:\n            shown_v', '        if False:\n            shown_v'),
+    # review of items 39 + 41
+    ('end: an unread ship option asked', '        elif sub == "ship":  # the one ask', '        elif False:  # the one ask'),
+    ('end: release without merge passed', '    if (version or notes) and not (version and notes and merge):',
+     '    if False:'),
+    ('end: the release title not scanned', '"--title", rel_title, "--notes-file"', '"--notes-file"'),
+    ('end: the release title not shown', 'json.dumps(rel_title[:120])', 'json.dumps("")'),
+    ('end: the plugin name not read', '        r = git(cwd, "show", "HEAD:" + p)\n        if r.returncode == 0:',
+     '        r = git(cwd, "show", "HEAD:" + p)\n        if False:'),
+    ('end: draft with merge asked', '    if merge and "--draft" in args:', '    if False:'),
+    ('end: the notes file not scanned', '    if not pdeny and notes:', '    if False:'),
+    ('end: --merge taken by pr too', '        elif sub == "ship" and a == "--merge":', '        elif a == "--merge":'),
 ]
 
 

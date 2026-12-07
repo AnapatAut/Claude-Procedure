@@ -536,6 +536,14 @@ def privacy_cases(tmp, remote, me):
     mrv = None  # set below, once verified() exists
     write(os.path.join(mr, "body.md"), "Work for item 9.\n")
     write(os.path.join(mr, "leak.md"), "Done by %s.\n" % PRIV)
+    # review of items 39 + 41: the release title (the repo's name here) is scanned too
+    mrt = mandate_repo(mandate={"task": "2026-12-04-item-9-x", "branch": "item-9-x", "by": "test",
+                                "at": "2026-12-04T10:00:00+07:00", "ghrepo": "example/" + PRIV}, pin=True)
+    write(os.path.join(mrt, "body.md"), "Work for item 9.\n")
+    mrp = mandate_repo()  # with a plugin.json at HEAD: its name is the release title, as unattended.py gives it
+    commit(mrp, "plugin/.claude-plugin/plugin.json", '{"name": "demo-plugin", "version": "1.2.3"}\n',
+           msg="release (item 9)")
+    write(os.path.join(mrp, "body.md"), "Work for item 9.\n")
     # the plugin's own bin/ beside the guard under test: its devproc-unattended is the one on PATH
     sw_env = dict(ENV, PATH=os.path.realpath(os.path.join(os.path.dirname(GUARD), "..", "bin")) + os.pathsep
                   + ENV.get("PATH", ""))
@@ -601,10 +609,45 @@ def privacy_cases(tmp, remote, me):
              'as the agent wrote it: "x). Leak scan clean"'),
             ("ship ask cuts a long title", sw("devproc-unattended ship --title '%s' --body-file body.md" % ("y" * 150),
                                               mr), A, '"%s..."' % ("y" * 100)),
-            ("ship with another option asks", sw("devproc-unattended ship --title t --body-file body.md --repo x/y",
-                                                 mr), A, "takes --title"),
+            # review of items 39 + 41: the one ask must name all ship does, so a form it cannot read is refused
+            ("ship with another option: deny", sw("devproc-unattended ship --title t --body-file body.md --repo x/y",
+                                                  mr), D, "takes --title T"),
+            ("ship --base=x --merge: deny", sw("devproc ship --title t --body-file body.md --base=production --merge",
+                                               mr), D, "as two words"),
+            ("ship with an abbreviated option: deny", sw("devproc ship --title t --body-file body.md --ba production "
+                                                         "--merge", mr), D, "as two words"),
             ("ship via a shell asks", bash("bash -c 'devproc-unattended ship --title t --body-file body.md'", mr), A,
              None),
+            # items 39 + 41: the end of the task in the same one ask, each step named
+            ("ship --merge: the ask names the merge", sw("devproc ship --title t --body-file body.md --merge", mr), A,
+             "then MERGE: fast-forward \"main\" on origin"),
+            ("ship --merge --base: the ask names that base", sw("devproc ship --title t --body-file body.md --base dev "
+                                                               "--merge", mr), A, "fast-forward \"dev\""),
+            ("ship --release: the ask names tag and release", sw("devproc ship --title t --body-file body.md --merge "
+                                                                "--release 1.2.3 --notes body.md", mr), A,
+             "then RELEASE: tag v1.2.3 at that commit, push the tag, and create the GitHub release"),
+            ("ship --release: the ask shows the release title", sw("devproc ship --title t --body-file body.md --merge "
+                                                                  "--release 1.2.3 --notes body.md", mr), A,
+             " 1.2.3\" with the notes file \"body.md\""),
+            ("ship --release with a leak in the release title: deny", sw("devproc ship --title t --body-file body.md "
+                                                                        "--merge --release 1.2.3 --notes body.md",
+                                                                        mrt), D, "[private-name]"),
+            ("ship --release: the title is the plugin's name", sw("devproc ship --title t --body-file body.md --merge "
+                                                                 "--release 1.2.3 --notes body.md", mrp), A,
+             'titled "demo-plugin 1.2.3"'),
+            ("ship --merge --draft: deny", sw("devproc ship --title t --body-file body.md --draft --merge", mr), D,
+             "not ready to merge"),
+            ("ship --release without --merge: deny", sw("devproc ship --title t --body-file body.md --release 1.2.3 "
+                                                       "--notes body.md", mr), D, "needs --notes N and --merge"),
+            ("ship --notes alone: deny", sw("devproc ship --title t --body-file body.md --merge --notes body.md", mr),
+             D, "needs --notes N and --merge"),
+            ("ship --release with a leak in the notes: deny", sw("devproc ship --title t --body-file body.md --merge "
+                                                                "--release 1.2.3 --notes leak.md", mr), D,
+             "[private-name]"),
+            ("ship --release --dry-run passes", sw("devproc ship --title t --body-file body.md --merge --release 1.2.3 "
+                                                  "--notes body.md --dry-run", mr), N, None),
+            ("pr --merge asks with the option list", sw("devproc pr --title t --body-file body.md --merge", mr), A,
+             "takes --title"),
             ("ship without a mandate asks", sw("devproc-unattended ship --title t --body-file body.md",
                                                mandate_repo(mandate=None)), A, None),
             ("push with arguments asks", sw("devproc-unattended push origin main", mr), A, "no arguments"),

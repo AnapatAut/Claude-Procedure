@@ -138,7 +138,40 @@ MUTANTS = [
     ("commit+push: staged tree not checked", '        if git(cwd, "write-tree") != tree:', "        if False:"),
     ("commit+push: checkout not checked", ' or git(cwd, "symbolic-ref", "--quiet", "HEAD") != full:', ":"),
     ("commit+push: next not recorded", '    if nxt:\n        p["next"] = nxt', '    if False:\n        p["next"] = nxt'),
-]
+    # items 39 + 41: ship --merge --release
+    ("end: merge not in the Range accepted", '    if o["merge"] and not range_names(rng, "merge"):', "    if False:"),
+    ("end: release not in the Range accepted", '        if not range_names(rng, "release"):', "        if False:"),
+    ("end: plugin version not checked", '                if v != o["release"]:', "                if False:"),
+    ("end: any tagger address", '        if not mail or not TAGGER_OK.match(mail.group(1).lower()):', "        if False:"),
+    # review of items 39 + 41
+    ("end: a negated Range part names it", " and not NEGATION.search(part) for part", " for part"),
+    ("end: tagger by substring", "not TAGGER_OK.match(mail.group(1).lower())", '"noreply" not in mail.group(1).lower()'),
+    ("end: tag on origin not checked", '    if tag and "refs/tags/" + tag in refs:', "    if False:"),
+    ("end: base missing on origin taken", '    if "refs/heads/" + base not in refs:', "    if False:"),
+    ("end: origin unread read as empty", '*(["refs/tags/" + tag] if tag else []))\n',
+     '*(["refs/tags/" + tag] if tag else [])) or ""\n'),
+    ("end: draft with merge taken", '    if end and "--draft" in cmd:', "    if False:"),
+    ("end: PR base not the merged base", '    if end and "--base" not in cmd:', "    if False:"),
+    ("end: Range split at /", 're.split(r"[·,;]", rng)', 're.split(r"[·,;/]", rng)'),
+    ("end: option abbreviations taken", "allow_abbrev=False", "allow_abbrev=True"),
+    ("end: --option=value taken", "    if odd:\n        raise", "    if False:\n        raise"),
+    ("end: checked-out main moved", "if (old and not checked_out and", "if (old and"),
+    ("end: local main with own commit moved", '"refs/heads/" + base) == old', '"refs/heads/" + base) is not None'),
+    ("end: local main moved without fast-forward",
+     '\n                and git(cwd, "merge-base", "--is-ancestor", old, end["sha"]) is not None)', ")"),
+    ("end: title from the folder name", 'name = (ghrepo or "").rsplit("/", 1)[-1] or "release"',
+     'name = os.path.basename(git(cwd, "rev-parse", "--show-toplevel") or "release")'),
+    ("end: release failure without the warning", ' Finish the release by hand. "\n                  "Do not run ship again."',
+     ' Finish the release by hand."\n                  ""'),
+    ("end: main pushed with other tags", 'run(["git", "push", "--no-follow-tags", "--recurse-submodules=no", m["pushurl"],\n'
+     '              "%s:refs/heads/%s"', 'run(["git", "push", "--recurse-submodules=no", m["pushurl"],\n'
+     '              "%s:refs/heads/%s"'),
+    ("end: release without merge accepted", '        if not (o["release"] and o["notes"] and o["merge"]):',
+     '        if not (o["release"] and o["notes"]):'),
+    ("end: main pushed with force", '"%s:refs/heads/%s" % (end["sha"], base)', '"+%s:refs/heads/%s" % (end["sha"], base)'),
+    ("end: merge skipped", "            rc = merge_main(cwd, m, end, dry)\n", "            rc = 0\n"),
+    ("end: release skipped", "            rc = release(cwd, m, end, o, dry)\n", "            rc = 0\n"),
+    ("end: checks after the push", "    try:\n        end = check_end(", "    rc = push(root, cwd, dry)\n    try:\n        end = check_end("),]
 
 
 def sh(*a, cwd):
@@ -237,6 +270,7 @@ def cases(script):
     results = []
 
     def check(label, ok, detail=""):
+        ok = bool(ok)  # a condition like `rc == 0 and remote_ref(...)` can be None or a sha
         results.append(ok)
         print("%s  %-55s %s" % ("ok " if ok else "BAD", label, "" if ok else detail[:200]))
     try:
@@ -436,6 +470,157 @@ def cases(script):
                       env=dict(ENV, PATH=failing + os.pathsep + ENV.get("PATH", "")))
         check("ship: a failed PR after the push says so and not to ship again", rc == 1
               and "pull request was NOT opened" in out and "Do not run ship again" in out, out)
+
+        # items 39 + 41: ship --merge [--release V --notes N], the end of the task in the same one ask
+        def end_project(name, rng="all units to close ask · merge · release", version="1.2.3",
+                        email="t@users.noreply.github.com"):
+            d = started(root, name)
+            sh("git", "remote", "set-url", "origin", "https://github.com/example/demo.git", cwd=d)
+            sh("git", "remote", "set-url", "--push", "origin", d + ".git", cwd=d)
+            sh("git", "fetch", "-q", d + ".git", "main:refs/remotes/origin/main", cwd=d)
+            sh("git", "config", "user.name", "t", cwd=d)
+            sh("git", "config", "user.email", email, cwd=d)
+            os.makedirs(os.path.join(d, "plugin", ".claude-plugin"))
+            with open(os.path.join(d, "plugin", ".claude-plugin", "plugin.json"), "w") as fh:
+                json.dump({"name": "demo", "version": version}, fh)
+            sh("git", "add", "plugin", cwd=d)
+            sh("git", "commit", "-q", "-m", "release " + version, cwd=d)
+            for f, t in (("b.md", "Work.\n"), ("n.md", "Notes.\n")):
+                with open(os.path.join(d, f), "w") as fh:
+                    fh.write(t)
+            task_md(d, "# Task: t\n- Status: open\n\n## Mandate\n- Range: %s\n" % rng)
+            switch(script, d)
+            return d
+
+        def head(d):
+            return subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                  env=ENV).stdout.strip()
+
+        end_args = ["ship", "--title", "T", "--body-file", "b.md", "--merge", "--release", "1.2.3", "--notes", "n.md"]
+        d = end_project("e1")
+        sha = head(d)
+        rc, out = run(script, end_args + ["--dry-run"], d, env=fenv)
+        steps = ["git push --no-follow-tags --recurse-submodules=no %s.git HEAD:refs/heads/item-9-x" % d,
+                 "gh pr create --repo example/demo --head item-9-x --title T --body-file b.md --base main",
+                 "%s:refs/heads/main" % sha,
+                 "git tag -a v1.2.3 -m 'demo 1.2.3' %s" % sha, "refs/tags/v1.2.3:refs/tags/v1.2.3",
+                 "gh release create v1.2.3 --repo example/demo --title 'demo 1.2.3' --notes-file n.md --verify-tag"]
+        at = [out.find(s) for s in steps]
+        check("ship --merge --release: dry run lists every step in order", rc == 0 and -1 not in at
+              and at == sorted(at) and remote_ref(d, "refs/heads/main") != sha, out)
+        if os.path.exists(os.path.join(root, "gh.log")):
+            os.remove(os.path.join(root, "gh.log"))
+        rc, out = run(script, end_args, d, env=fenv)
+        with open(os.path.join(root, "gh.log")) if os.path.exists(os.path.join(root, "gh.log")) else open(os.devnull) as fh:
+            ghlog = fh.read()
+        tagged = subprocess.run(["git", "--git-dir", d + ".git", "rev-parse", "--verify", "-q", "refs/tags/v1.2.3^{commit}"],
+                                capture_output=True, text=True, env=ENV).stdout.strip()
+        local_main = subprocess.run(["git", "-C", d, "rev-parse", "main"], capture_output=True, text=True,
+                                    env=ENV).stdout.strip()
+        check("ship --merge --release: main fast-forwarded, tag at the shipped commit, release created", rc == 0
+              and remote_ref(d, "refs/heads/main") == sha and tagged == sha and local_main == sha
+              and "release create v1.2.3 --repo example/demo --title demo 1.2.3 --notes-file n.md --verify-tag" in ghlog,
+              out + ghlog)
+        d = end_project("e2")
+        sha = head(d)
+        other = os.path.join(root, "e2-other")
+        sh("git", "clone", "-q", "-b", "main", d + ".git", other, cwd=root)
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m",
+           "moved", cwd=other)
+        sh("git", "push", "-q", "origin", "main", cwd=other)
+        moved = remote_ref(d, "refs/heads/main")
+        rc, out = run(script, end_args, d, env=fenv)
+        check("ship --merge: a main that moved is not forced and nothing is tagged", rc == 1
+              and "NOT fast-forwarded" in out and remote_ref(d, "refs/heads/main") == moved
+              and remote_ref(d, "refs/tags/v1.2.3") is None and remote_ref(d, "refs/heads/item-9-x") == sha, out)
+        for name, kw, args, why in (
+                ("e3", {"rng": "all units to close ask"}, end_args[:6], "does not name merge"),
+                ("e4", {"rng": "all units to close ask · merge"}, end_args, "does not name release"),
+                ("e5", {"version": "1.2.4"}, end_args, "not 1.2.3"),
+                ("e6", {"email": "t@example.com"}, end_args, "not a noreply address"),
+                ("e7", {}, end_args[:8], "needs --notes"),
+                ("e8", {}, end_args[:5] + end_args[6:], "and --merge")):
+            d = end_project(name, **kw)
+            rc, out = run(script, args, d, env=fenv)
+            check("ship --merge/--release refused before any push: " + why, rc == 1 and why in out
+                  and remote_ref(d, "refs/heads/item-9-x") is None, out)
+
+        # review of items 39 + 41: what the first round left open
+        def git_out(d, *a):
+            return subprocess.run(["git", "-C", d] + list(a), capture_output=True, text=True, env=ENV).stdout.strip()
+
+        def tagged_on_origin(d):
+            sh("git", "--git-dir", d + ".git", "tag", "v1.2.3", "refs/heads/main", cwd=root)
+
+        for name, kw, args, setup, why in (
+                ("e9", {"rng": "all units to close ask · no merge · no release"}, end_args, None, "does not name merge"),
+                ("e10", {"rng": "units 1-5 · merge · never release"}, end_args, None, "does not name release"),
+                ("e11", {"email": "noreply.t@example.org"}, end_args, None, "not a noreply address"),
+                ("e12", {}, end_args, tagged_on_origin, "exists already on origin"),
+                ("e13", {}, end_args[:5] + ["--base=main"] + end_args[5:], None, "as two words"),
+                ("e14", {}, end_args[:5] + ["--ba", "main"] + end_args[5:], None, "unrecognized arguments"),
+                # review round 2
+                ("e21", {"rng": "all units · merge · no tag/release"}, end_args, None, "does not name release"),
+                ("e22", {}, end_args + ["--base", "trunk"], None, "origin has no branch trunk"),
+                ("e23", {}, end_args + ["--draft"], None, "a draft pull request is not ready to merge"),
+                ("e24", {}, end_args, lambda d: os.rename(d + ".git", d + ".gone"), "could not read origin")):
+            d = end_project(name, **kw)
+            if setup:
+                setup(d)
+            rc, out = run(script, args, d, env=fenv)
+            check("ship --merge/--release refused before any push: " + why, rc in (1, 2) and why in out
+                  and remote_ref(d, "refs/heads/item-9-x") is None and remote_ref(d, "refs/heads/main") != head(d),
+                  out)
+
+        d = end_project("e15")  # the owner's checkout has main checked out: its main is not moved under it
+        sha, old = head(d), git_out(d, "rev-parse", "main")
+        sh("git", "worktree", "add", "-q", os.path.join(root, "e15-main"), "main", cwd=d)
+        rc, out = run(script, end_args, d, env=fenv)
+        check("ship --merge: a main checked out in a worktree is left where it is", rc == 0
+              and remote_ref(d, "refs/heads/main") == sha and git_out(d, "rev-parse", "main") == old
+              and "left where it is" in out, out)
+        d = end_project("e16")  # the local main has a commit of its own: not moved
+        sha, old = head(d), git_out(d, "rev-parse", "main")
+        own = git_out(d, "commit-tree", "-p", old, "-m", "own", old + "^{tree}")
+        sh("git", "update-ref", "refs/heads/main", own, cwd=d)
+        rc, out = run(script, end_args, d, env=fenv)
+        check("ship --merge: a local main with its own commit is left where it is", rc == 0
+              and remote_ref(d, "refs/heads/main") == sha and git_out(d, "rev-parse", "main") == own
+              and "left where it is" in out, out)
+        d = end_project("e17")  # origin's main as last fetched is not an ancestor of the shipped commit
+        sha, old = head(d), git_out(d, "rev-parse", "main")
+        side = git_out(d, "commit-tree", "-p", old, "-m", "side", old + "^{tree}")
+        sh("git", "update-ref", "refs/remotes/origin/main", side, cwd=d)
+        sh("git", "update-ref", "refs/heads/main", side, cwd=d)
+        rc, out = run(script, end_args, d, env=fenv)
+        check("ship --merge: the local main moves only as a fast-forward", rc == 0
+              and remote_ref(d, "refs/heads/main") == sha and git_out(d, "rev-parse", "main") == side, out)
+        relfail = os.path.join(root, "relfailbin")  # gh opens the PR, then fails on the release
+        os.makedirs(relfail)
+        with open(os.path.join(relfail, "gh"), "w") as fh:
+            fh.write('#!/bin/sh\n[ "$1" = release ] && exit 1\nexit 0\n')
+        os.chmod(os.path.join(relfail, "gh"), 0o755)
+        d = end_project("e18")
+        sha = head(d)
+        rc, out = run(script, end_args, d, env=dict(ENV, PATH=relfail + os.pathsep + ENV.get("PATH", "")))
+        check("ship --release: a failed release says where it stopped and not to ship again", rc == 1
+              and "the release stopped at `gh release create" in out and "Do not run ship again" in out
+              and remote_ref(d, "refs/heads/main") == sha and remote_ref(d, "refs/tags/v1.2.3^{commit}") == sha, out)
+        d = end_project("e19")
+        sh("git", "remote", "set-url", "origin", "https://github.com/example/demo-repo.git", cwd=d)
+        sh("git", "rm", "-q", "-r", "plugin", cwd=d)
+        sh("git", "commit", "-q", "-m", "no plugin", cwd=d)
+        switch(script, d)
+        rc, out = run(script, end_args + ["--dry-run"], d, env=fenv)
+        check("ship --release: without a plugin.json the title is the GitHub repo's name, not the folder's", rc == 0
+              and "--title 'demo-repo 1.2.3'" in out and "e19 1.2.3" not in out, out)
+        d = end_project("e20")  # push.followTags on: no other tag goes out with main or the release tag
+        sh("git", "config", "push.followTags", "true", cwd=d)
+        sh("git", "tag", "-a", "-m", "local", "v0.0.9", "HEAD", cwd=d)
+        switch(script, d)
+        rc, out = run(script, end_args, d, env=fenv)
+        check("ship --merge --release: no other tag is pushed", rc == 0 and remote_ref(d, "refs/tags/v1.2.3")
+              and remote_ref(d, "refs/tags/v0.0.9") is None, out)
         d = started(root, "r7")
         with open(os.path.join(d, "b.md"), "w") as fh:
             fh.write("Work.\n")
