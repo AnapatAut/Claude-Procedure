@@ -36,7 +36,9 @@ MUTANTS = {
         'same version, changed source: upgrade should refuse'),
     'M02-snapshot-hash': ('        return tree_hash(snap) == plugin_hash and read_json(mkf) == mk',
         '        return read_json(mkf) == mk',
-        'damaged: status exit 4'),
+        # since 0.2.27 a tampered guard.py also fails bytecode_ok (its bytecode no longer matches): the changed
+        # launcher is the first changed file only the tree hash sees
+        'changed launcher: status exit 4'),
     'M03-readonly': ('        fsync_dir(os.path.dirname(dst))\n        make_readonly(dst)',
         '        fsync_dir(os.path.dirname(dst))',
         'p12: snapshot is read-only'),
@@ -386,6 +388,31 @@ MUTANTS = {
     'M119-smoke-can-fail': ('    if r.returncode != 1:\n        raise Fail("smoke test did not fail',
         '    if False:\n        raise Fail("smoke test did not fail',
         'a smoke test that cannot fail: install refused'),
+    # item 47: the snapshot's bytecode (D-01)
+    'M127-bytecode-written': ('        write_bytecode(os.path.join(tmp, "plugin"))\n',
+        '',
+        "bytecode: the snapshot has guard's bytecode"),
+    'M128-bytecode-checked': ('and read_json(mkf) == mk and bytecode_ok(snap)',
+        'and read_json(mkf) == mk',
+        'bytecode changed: status exit 4'),
+    'M129-bytecode-link': ('                return False  # a linked cache folder',
+        '                pass  # a linked cache folder',
+        'bytecode folder linked: status exit 4'),
+    # D-04: any other bytecode file is a changed snapshot; D-03: also one beside the scripts
+    'M130-bytecode-other-tag': ('            if os.path.islink(p) or not os.path.isfile(p) or p not in want:\n'
+        '                return False\n            with open(p, "rb") as f:\n                if f.read() != want[p]:',
+        '            if os.path.islink(p) or not os.path.isfile(p):\n'
+        '                return False\n            with open(p, "rb") as f:\n                if p in want and f.read() != want[p]:',
+        'bytecode of another Python: status exit 4'),
+    'M131-bytecode-checked-hash': ('importlib.util.MAGIC_NUMBER + (3).to_bytes(4, "little")',
+        'importlib.util.MAGIC_NUMBER + (1).to_bytes(4, "little")',
+        'bytecode: checked-hash (flags 3)'),
+    'M132-bytecode-file-link': ('            if os.path.islink(p) or not os.path.isfile(p) or p not in want:',
+        '            if not os.path.isfile(p) or p not in want:',
+        'bytecode file linked: status exit 4'),
+    'M133-bytecode-beside-scripts': ('            if not (cache or n.endswith((".pyc", ".pyo"))):',
+        '            if not cache:',
+        'bytecode beside the scripts: status exit 4'),
 }
 
 

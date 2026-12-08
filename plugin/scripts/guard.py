@@ -51,7 +51,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.26"
+VERSION = "0.2.27"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -2836,8 +2836,9 @@ def cli_decisions(path):
     return 1 if problems else 0
 
 
-if __name__ == "__main__":
-    a = sys.argv[1:]
+def cli_main(a):
+    """The command line and the hooks. guard.py run as a script calls it; so does launch.py (item 47), which
+    imports this module so Python reads its compiled bytecode. Always ends with sys.exit."""
     if len(a) == 2 and a[0] == "--check-decisions":  # /devproc:verify: item 43
         sys.exit(cli_decisions(a[1]))
     if a[:1] == ["--version"]:
@@ -2874,3 +2875,7 @@ if __name__ == "__main__":
                          "  with no arguments it runs as the PreToolUse hook: one event (JSON) on stdin\n")
         sys.exit(2)
     sys.exit(hook_main())
+
+
+if __name__ == "__main__":
+    cli_main(sys.argv[1:])

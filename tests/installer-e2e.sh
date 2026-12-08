@@ -413,6 +413,43 @@ check "damaged: repaired, status healthy" test "$(status_rc "$P13")" = 0
 check "damaged: tamper gone" lacks "$D13/plugin/scripts/guard.py" "tampered"
 check "damaged: snapshot read-only again" test -z "$(writable_in "$D13")"
 check "damaged: no broken copy left" test "$(ls "$P13/.claude/devproc/dist")" = 9.9.20
+# item 47: the snapshot holds checked-hash bytecode of guard.py and no other; any other bytecode file, or a changed
+# or linked one, is a changed snapshot (D-01, D-03, D-04)
+PC="$D13/plugin/scripts/__pycache__"; SC="$D13/plugin/scripts"
+TAG="$(python3 -I -c 'import sys; print(sys.implementation.cache_tag)')"
+check "bytecode: the snapshot has guard's bytecode" test -f "$PC/guard.$TAG.pyc"
+check "bytecode: checked-hash (flags 3)" python3 -I -c 'import sys; sys.exit(0 if open(sys.argv[1], "rb").read()[4:8] == b"\x03\x00\x00\x00" else 1)' "$PC/guard.$TAG.pyc"
+check "bytecode: the hooks run the launcher" grep -q 'scripts/launch.py' "$D13/plugin/hooks/hooks.json"
+cp "$PC/guard.$TAG.pyc" "$T/guard.pyc.good"
+chmod u+w "$PC" "$PC/guard.$TAG.pyc"; printf 'x' >> "$PC/guard.$TAG.pyc"
+check "bytecode changed: status exit 4" test "$(status_rc "$P13")" = 4
+check "bytecode changed: status names the snapshot" grep -q "PROBLEM: the plugin snapshot .* changed since install" "$T/status.log"
+inst --repair --apply "$P13" > "$T/pyc-r1.log" || { cat "$T/pyc-r1.log"; bad "bytecode: repair exit"; }
+check "bytecode changed: repaired, status healthy" test "$(status_rc "$P13")" = 0
+# each tamper below: status exit 4, then a repair makes the snapshot healthy again
+pyc_tamper() {
+  local name="$1"; shift
+  chmod u+w "$SC" "$PC"; eval "$1"
+  check "bytecode $name: status exit 4" test "$(status_rc "$P13")" = 4
+  inst --repair --apply "$P13" > "$T/pyc-repair.log" 2>&1 || { cat "$T/pyc-repair.log"; bad "bytecode $name: repair exit"; }
+  check "bytecode $name: repaired, status healthy" test "$(status_rc "$P13")" = 0
+}
+pyc_tamper "of another Python" ': > "$PC/guard.other-99.pyc"'
+pyc_tamper "extra, this Python's" 'cp "$T/guard.pyc.good" "$PC/tracker.$TAG.pyc"'
+pyc_tamper "beside the scripts" 'cp "$T/guard.pyc.good" "$SC/json.pyc"'
+pyc_tamper "file linked" 'chmod u+w "$PC/guard.$TAG.pyc"; rm -f "$PC/guard.$TAG.pyc"; ln -s "$T/guard.pyc.good" "$PC/guard.$TAG.pyc"'
+pyc_tamper "folder linked" 'mv "$PC" "$T/pycache.moved"; ln -s "$T/pycache.moved" "$PC"'
+check "bytecode: repaired folder is no link" test ! -L "$PC"
+# a changed file other than guard.py (whose bytecode would also show it): only the tree hash sees it (M02)
+chmod u+w "$SC" "$SC/launch.py"; echo "# tampered" >> "$SC/launch.py"
+check "changed launcher: status exit 4" test "$(status_rc "$P13")" = 4
+inst --repair --apply "$P13" > "$T/lch-repair.log" 2>&1 || { cat "$T/lch-repair.log"; bad "changed launcher: repair exit"; }
+check "changed launcher: repaired, status healthy" test "$(status_rc "$P13")" = 0
+chmod u+w "$SC"; chmod -R u+w "$PC"; rm -rf "$PC"; chmod a-w "$SC"
+check "bytecode missing: status healthy (the launcher compiles guard.py)" test "$(status_rc "$P13")" = 0
+# the event names a scratch folder as cwd, and the shell runs there: never the caller's devproc folder (M-10)
+check "bytecode missing: the snapshot's launcher still runs the guard" eval '(cd "$T" && echo "{\"cwd\": \"$T\"}" | python3 -I "$SC/launch.py")'
+chmod -R u+w "$T/pycache.moved"; rm -rf "$T/pycache.moved" "$T/guard.pyc.good"
 echo "-- tampered marketplace.json in the snapshot"
 MK13="$D13/.claude-plugin/marketplace.json"
 chmod u+w "$MK13"; python3 -I -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["owner"]["name"]="tampered"; open(p,"w").write(json.dumps(d))' "$MK13"; chmod u-w "$MK13"

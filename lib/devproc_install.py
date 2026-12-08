@@ -29,7 +29,9 @@ stdlib only. devproc itself makes no network calls (the `claude` CLI is Claude C
 import errno
 import fcntl
 import hashlib
+import importlib.util
 import json
+import marshal
 import os
 import re
 import shlex
@@ -577,15 +579,73 @@ def expected_marketplace(name):
 
 
 def snapshot_ok(dist, plugin_hash, mk):
-    """True if dist holds an intact snapshot: plugin/ with this tree hash, and marketplace.json equal to mk."""
+    """True if dist holds an intact snapshot: plugin/ with this tree hash, marketplace.json equal to mk, and its
+    bytecode (item 47) as this Python compiles it."""
     snap = os.path.join(dist, "plugin")
     mkf = os.path.join(dist, ".claude-plugin", "marketplace.json")
     if not os.path.isdir(snap) or os.path.islink(snap) or not os.path.isfile(mkf) or os.path.islink(mkf):
         return False
     try:
-        return tree_hash(snap) == plugin_hash and read_json(mkf) == mk
-    except (OSError, ValueError):
+        return tree_hash(snap) == plugin_hash and read_json(mkf) == mk and bytecode_ok(snap)
+    except (OSError, ValueError, SyntaxError):  # SyntaxError: a guard.py that does not compile
         return False
+
+
+# item 47: sources compiled into the snapshot as checked-hash bytecode, which the hooks' launcher imports
+BYTECODE = ("scripts/guard.py",)
+
+
+def bytecode(snap):
+    """{cache path: bytes}: the checked-hash bytecode this Python compiles for each BYTECODE source under snap, at the
+    path its import reads. The display name is the relative path, so the bytes do not depend on the folder; an
+    import fixes the file name in the code anyway. Checked-hash bytecode is reproducible (item 47, D-01). Built in
+    memory as py_compile builds it (magic, flags 3 = hash-based and checked, source hash, marshalled code): `--status`
+    writes no temp file."""
+    out = {}
+    tag = sys.implementation.cache_tag
+    if tag is None:  # a Python that imports no bytecode: none to write; any found is rejected
+        return out
+    for rel in BYTECODE:
+        src = os.path.join(snap, rel)
+        with open(src, "rb") as f:
+            data = f.read()
+        code = compile(data, rel, "exec", dont_inherit=True, optimize=0)  # the hooks' level (no -O), never the installer's
+        stem = os.path.splitext(os.path.basename(src))[0]
+        # where the launcher's import reads it (the hooks run python3 -I: no pycache prefix), never elsewhere
+        out[os.path.join(os.path.dirname(src), "__pycache__", "%s.%s.pyc" % (stem, tag))] = (
+            importlib.util.MAGIC_NUMBER + (3).to_bytes(4, "little") + importlib.util.source_hash(data)
+            + marshal.dumps(code))
+    return out
+
+
+def bytecode_ok(snap):
+    """D-01, D-03, D-04: the snapshot's only bytecode is the installer's. Every .pyc file anywhere in it, and every
+    entry of a __pycache__ folder, must be a plain file this Python compiles from the snapshot's own source, byte for
+    byte; a changed, extra, linked or other Python's one is a changed snapshot, like a changed guard.py. A missing one
+    is allowed: the launcher then compiles guard.py in memory, as before 0.2.27 (older snapshots have none)."""
+    want = bytecode(snap)
+    for d, subdirs, fs in os.walk(snap):
+        cache = os.path.basename(d) == "__pycache__"
+        for n in subdirs + fs:
+            p = os.path.join(d, n)
+            if n == "__pycache__" and os.path.islink(p):
+                return False  # a linked cache folder would let an import read bytecode from outside the snapshot
+            if not (cache or n.endswith((".pyc", ".pyo"))):
+                continue
+            if os.path.islink(p) or not os.path.isfile(p) or p not in want:
+                return False
+            with open(p, "rb") as f:
+                if f.read() != want[p]:
+                    return False
+    return True
+
+
+def write_bytecode(snap):
+    """Write the snapshot's checked-hash bytecode (item 47) before it is made read-only."""
+    for p, data in bytecode(snap).items():
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data)
 
 
 def installed_marketplace(m):
@@ -798,6 +858,7 @@ def build_snapshot(dst, name):
         if tree_hash(os.path.join(tmp, "plugin")) != tree_hash(PLUGIN):
             raise Fail("the snapshot copy does not match the source")
         run(["claude", "plugin", "validate", tmp])
+        write_bytecode(os.path.join(tmp, "plugin"))
         fsync_tree(tmp)
         os.rename(tmp, dst)  # rename first: Linux may refuse to move a directory that is not writable
         renamed = True
@@ -1134,12 +1195,12 @@ def postcheck(target, name, dist, plugin_hash, mk):
         raise Fail("post-check: marketplace %s registered at %s, expected %s" % (name, reg, dist))
     if not snapshot_ok(dist, plugin_hash, mk):
         raise Fail("post-check: the snapshot %s differs from the source" % dist)
-    guard = os.path.join(want, "scripts", "guard.py")
-    r = run([sys.executable, "-I", os.path.join(SRC, "tests", "smoke.py"), guard], check=False)
-    if r.returncode != 0:
-        raise Fail("post-check: smoke test failed on the installed guard %s" % guard)
+    for guard in (os.path.join(want, "scripts", "guard.py"), os.path.join(want, "scripts", "launch.py")):
+        r = run([sys.executable, "-I", os.path.join(SRC, "tests", "smoke.py"), guard], check=False)
+        if r.returncode != 0:
+            raise Fail("post-check: smoke test failed on the installed guard %s" % guard)
     say("  ok: post-check: %s %s enabled for this directory, loaded from its own snapshot; "
-        "snapshot matches the source; its guard passes the smoke test" % (pid, VERSION))
+        "snapshot matches the source; its guard and the hooks' launcher pass the smoke test" % (pid, VERSION))
 
 
 def seed_upgrade_actions(plan, m, target, files, created):
