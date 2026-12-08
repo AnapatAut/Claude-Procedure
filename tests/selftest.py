@@ -10,6 +10,7 @@ exit 1, which proves the test can fail. This is the release test; the installer 
 tests/smoke.py (a few of these cases) instead.
 Nothing outside the temp dir is touched; no network.
 """
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -41,6 +42,17 @@ DEVPROC_COMMANDS = ("devproc", "devproc-unattended")
 # item 34: with SELFTEST_FAIL_FAST=1 the run stops at its first red case (tests/guard-mutants.py sets it: one
 # red case is what "caught" means); without it every case runs and is reported, as before
 FAIL_FAST = os.environ.get("SELFTEST_FAIL_FAST") == "1"
+# item 45: the hook cases run in groups, one group per folder they run in (the first part of their cwd under
+# the test's temp folder: a repo and what is below it). The cases of a group share that folder's files and
+# run in list order; groups share none. A normal run runs the groups in parallel, SELFTEST_JOBS at a time
+# (default: the CPU count, at most 8). A fail-fast run is serial; with SELFTEST_FIRST=<case name> the group
+# holding that case runs first (tests/guard-mutants.py passes the case that caught a mutant last time), the
+# rest in list order. The printed lines and the verdicts are the same in every order.
+# SELFTEST_REVERSE=1 runs the groups serially in reverse order: a check that the groups do not depend on each other.
+_JOBS = os.environ.get("SELFTEST_JOBS", "").strip()
+JOBS = (int(_JOBS) if _JOBS.isdigit() else 0) or min(8, os.cpu_count() or 1)
+FIRST = os.environ.get("SELFTEST_FIRST", "")
+REVERSE = os.environ.get("SELFTEST_REVERSE") == "1"
 TMP = []
 
 
@@ -129,6 +141,27 @@ def run_guard(event):
         return h["permissionDecision"], h.get("permissionDecisionReason", "")
     except Exception as e:
         return "BADJSON", "%s: %s" % (e, out[:200])
+
+
+def group_key(cwd, tmp):
+    """Item 45: the group a case runs in: the first folder under tmp that holds its cwd. A linked worktree joins its
+    main checkout's group, since the guard reads and writes devproc's files there (its .git file names it)."""
+    if not cwd:
+        return ""
+    rel = os.path.relpath(os.path.realpath(cwd), os.path.realpath(tmp))
+    if rel.startswith(".."):
+        return cwd
+    top = os.path.join(tmp, rel.split(os.sep)[0])
+    try:
+        with open(os.path.join(top, ".git")) as f:  # a linked worktree: "gitdir: <main>/.git/worktrees/<name>"
+            line = f.read().strip()
+    except OSError:  # a folder, or no .git: not a linked worktree
+        line = ""
+    if line.startswith("gitdir:"):
+        main = line.split(":", 1)[1].strip().split(os.sep + ".git" + os.sep)[0]
+        if os.path.normpath(main) != os.path.normpath(top):
+            return group_key(main, tmp)
+    return rel.split(os.sep)[0]
 
 
 def bash(cmd, cwd):
@@ -347,6 +380,8 @@ def privacy_cases(tmp, remote, me):
             ("tag -a -m session link", "git tag -a v1 -m 'see %s'" % SESS_URL, D, "[session-link]"),
             ("tag name private", "git tag rel-" + PRIV, D, "<tag name>:1 [private-name]"),
             ("tag list", "git tag -l", N, None),
+            # item 45: a listing's pattern is no tag name: never scanned (the planted defect crashed before)
+            ("tag list with a private pattern", "git tag -l 'rel-%s*'" % PRIV, N, None),
             ("commit --dry-run", "git commit --dry-run -am x", N, None),
             # item 28 (D-01): git takes any unique prefix of a long option; the scan reads the full names
             ("28 commit --mess (short form): deny", "git commit --mess '%s'" % PRIV, D, "short form of `--message`"),
@@ -1223,6 +1258,9 @@ def privacy_cases(tmp, remote, me):
     # item 35: the owner's Post click. The pass is written by the real hook from a click event; the guard under test
     # must let exactly that one tracker post through, once (tracker.py next to the guard, as in the plugin)
     tracker_py = os.path.join(os.path.dirname(os.path.abspath(GUARD)), "tracker.py")
+    if not os.path.isfile(tracker_py):  # item 45: a guard outside the plugin (tests/mutant_noop.py) has none beside it;
+        # without this the setup crashed and "selftest on mutant_noop.py exits 1" proved nothing
+        tracker_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugin", "scripts", "tracker.py")
 
     def sha(path):
         with open(path, "rb") as f:
@@ -1692,18 +1730,43 @@ def run():
 
     cases += privacy_cases(tmp, remote, me)
 
-    bad = 0
-    for case in cases:
+    def report(case, got, why):
         name, ev, want = case[:3]
         must = case[3] if len(case) > 3 else None
-        got, why = run_guard(ev)
         ok = got == want and (must is None or must in why)
         if got == "deny" and any(x in why for x in ECHO_NEVER):
             ok, why = False, "a deny reason quotes the matched text: " + why
-        bad += not ok
         print("%s  %-26s want=%-5s got=%-5s %s" % ("ok " if ok else "BAD", name, want, got,
                                                   "" if ok else why.replace("\n", " | ")[:160]))
-        stop(ok)
+        return ok
+
+    groups = {}  # item 45: folder -> the indexes of its cases, in list order
+    for k, case in enumerate(cases):
+        cwd = case[1].get("cwd") if isinstance(case[1], dict) else None
+        groups.setdefault(group_key(cwd, tmp), []).append(k)
+    bad = 0
+    if FAIL_FAST or JOBS < 2 or REVERSE:  # serial, printed as it runs
+        seq = list(range(len(cases)))
+        if REVERSE:
+            seq = [k for ks in reversed(list(groups.values())) for k in ks]
+        elif FIRST:  # the hinted case's group first, then the rest in list order
+            lead = next((ks for ks in groups.values() if any(cases[k][0] == FIRST for k in ks)), [])
+            seq = lead + [k for k in seq if k not in set(lead)]
+        for k in seq:
+            ok = report(cases[k], *run_guard(cases[k][1]))
+            bad += not ok
+            stop(ok)
+    else:  # the groups in parallel, then every line in list order
+        got = {}
+
+        def run_group(ks):
+            for k in ks:
+                got[k] = run_guard(cases[k][1])
+
+        with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
+            list(pool.map(run_group, groups.values()))
+        for k, case in enumerate(cases):
+            bad += not report(case, *got[k])
 
     # CLI scans
     r = subprocess.run([sys.executable, "-I", GUARD, "--scan-worktree", worktree],

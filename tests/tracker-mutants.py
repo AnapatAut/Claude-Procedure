@@ -5,8 +5,11 @@ usage: tracker-mutants.py
 
 Each mutant is one exact text change to a copy of tracker.py; tests/tracker-test.py must fail
 (exit 1) on every one. Exit 0 = all caught; exit 1 = a mutant survived or no longer applies.
-Copies live in a temp dir; the source is never changed.
+Copies live in a temp dir; the source is never changed. A control run of the unchanged tracker.py
+comes first. Item 45: the mutants run at most 8 at a time; one counts as caught only with exit 1
+and a first red case that is no crash (no Traceback in it, none from the test itself).
 """
+import concurrent.futures
 import os
 import shutil
 import subprocess
@@ -16,6 +19,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "..", "plugin", "scripts", "tracker.py")
 TEST = os.path.join(HERE, "tracker-test.py")
+JOBS = min(8, os.cpu_count() or 1)
 
 MUTANTS = [
     ("id pattern: search, not fullmatch", 'not t["_id"].fullmatch(i)]', 'not t["_id"].search(i)]'),
@@ -31,7 +35,9 @@ MUTANTS = [
     ("Ticket id in refFormat twice accepted", '    if [i for i in ids if bare(t, i) != i]:\n', '    if False:\n'),
     ("duplicates kept", "return list(dict.fromkeys(ids))", "return ids"),
     ("unknown keys allowed", "    if unknown:\n        raise Bad", "    if False:\n        raise Bad"),
-    ("any kind allowed", '    if kind not in KINDS:\n', '    if False:\n'),
+    # item 45: planted so the copy runs on with an unknown kind (read as github-project), not crash on DEFAULTS
+    ("any kind allowed", '    if kind not in KINDS:\n        raise Bad("tracker.kind must be one of %s" % ", ".join(KINDS))\n',
+     '    if kind not in KINDS:\n        kind = "github-project"\n'),
     ("bad regex not reported", '        out["_id"] = re.compile(out["idPattern"])', '        out["_id"] = re.compile("^[0-9]+$")'),
     ("refFormat not checked", 'if placeholders(out["refFormat"]) != ["id"]:', 'if False:'),
     ("commitSubject not checked", 'if placeholders(out["commitSubject"]) != ["ref"]:', 'if False:'),
@@ -50,7 +56,9 @@ MUTANTS = [
     ("subjects not checked", "    if missing:\n", "    if False:\n"),
     ("subject check looks at one ref only", "if not any(p.search(subj) for p in pats):", "if not pats[-1].search(subj):"),
     ("read: two ids run", "            if len(ids) != 1:\n                raise Bad(\"read takes one id\")", "            if False:\n                raise Bad(\"read takes one id\")"),
-    ("kind none links items", '            raise NotSet("tracker kind is none: tasks link no items")', '            pass'),
+    # item 45: planted so kind none links items as github-project would, not crash on a missing refFormat
+    ("kind none links items", '            raise NotSet("tracker kind is none: tasks link no items")',
+     '            t = validate({"kind": "github-project"})'),
     ("ref matched inside a longer id", 're.compile(r"(?<![0-9A-Za-z_-])" + re.escape(t["refFormat"].replace("{id}", i)) + r"(?![0-9A-Za-z_-])")',
      're.compile(re.escape(t["refFormat"].replace("{id}", i)))'),
     ("merged-in commits counted", '"--first-parent", "--no-merges"', '"--no-merges"'),
@@ -82,23 +90,33 @@ def main():
         if base.returncode != 0:
             print("the unmutated test FAILED: %s" % base.stdout.strip().splitlines()[-1:])
             return 1
-        for i, (name, a, b) in enumerate(MUTANTS):
-            if src.count(a) != 1:
-                print("STALE %-40s its text occurs %d times" % (name, src.count(a)))
-                survived += 1
-                continue
+        def one(i, a, b):
             d = os.path.join(tmp, "m%02d" % i)
             os.makedirs(d)
             p = os.path.join(d, "tracker.py")
             with open(p, "w") as f:
                 f.write(src.replace(a, b))
-            r = subprocess.run([sys.executable, "-I", TEST, p], capture_output=True, text=True, timeout=600)
-            last = (r.stdout.strip().splitlines() or ["no output"])[-1]
-            if r.returncode == 1:
-                print("ok   %-40s test exit 1 (%s)" % (name, last))
-            else:
-                survived += 1
-                print("BAD  %-40s test exit %d (%s)" % (name, r.returncode, last))
+            return subprocess.run([sys.executable, "-I", TEST, p], capture_output=True, text=True, timeout=600)
+
+        with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:  # item 45: in parallel, reported in list order
+            futs = [(name, src.count(a), pool.submit(one, i, a, b) if src.count(a) == 1 else None)
+                    for i, (name, a, b) in enumerate(MUTANTS)]
+            for name, n, fut in futs:
+                if fut is None:
+                    print("STALE %-40s its text occurs %d times" % (name, n))
+                    survived += 1
+                    continue
+                r = fut.result()
+                last = (r.stdout.strip().splitlines() or ["no output"])[-1]
+                first = next((ln for ln in r.stdout.splitlines() if ln.startswith("BAD")), "")
+                # item 45: caught only with a red case that is no crash, and no crash of the test itself (M-02)
+                crash = "Traceback" in first or "Traceback" in r.stderr
+                if r.returncode == 1 and first and not crash:
+                    print("ok   %-40s test exit 1 (%s)" % (name, last))
+                else:
+                    survived += 1
+                    print("BAD  %-40s test exit %d (%s)" % (name, r.returncode, "a crash, not a catch" if crash
+                                                           else last if first else "no red case"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("tracker mutants: %d/%d caught" % (len(MUTANTS) - survived, len(MUTANTS)))

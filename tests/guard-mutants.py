@@ -9,8 +9,8 @@ mutant survived (the self-test misses that defect), a change no longer applies t
 run crashed, hung or failed, or the control failed; exit 2 = usage, or git cannot diff (--changed).
 Copies live in a temp dir; the source is never changed.
 
--j N        mutants at a time (default: the number of CPUs; measured on 8 CPUs: 996 s with 8,
-            1582 s with 4)
+-j N        mutants at a time (default: the number of CPUs; measured on 8 CPUs with hints: 899 s
+            with 8, item 45)
 --changed   only the mutants whose text lies on lines of guard.py changed since REF (default: the
             latest v* tag, uncommitted changes included), and the mutants added or changed in this
             file since REF; a change since REF to tests/selftest.py or to a file it runs through
@@ -21,9 +21,21 @@ what "caught" means) and starts in a scratch folder of its own, never in the cal
 A control run comes first: the unchanged guard in the same setup must pass the self-test, else
 nothing runs (a red case from the setup would make every mutant look caught). A mutant counts as
 caught only on exit 1 with a red case line; exit 1 without one (a crash), a hang or an error is BAD.
+Item 45: the first red case must be a clean catch: one that quotes a Traceback, the guard's exit or
+"devproc guard error" (the guard's error handler turning an exception into an ask) is a crash, BAD.
+Each self-test runs serially (SELFTEST_JOBS=1: the mutants already fill the CPUs) with SELFTEST_FIRST
+set to the case that caught that exact change cleanly in an earlier run, so the group holding it runs
+first (tests/.guard-mutants-hints.json, not tracked, keyed by label and a hash of the change). The
+hint changes which red case comes first: a mutant counts as caught when some case catches it cleanly.
+Only a clean catch is saved as a hint, so a mutant caught only by crashes never gets one and stays BAD
+in list order. A hint never makes a false catch (the first red case must still be clean in that run); a
+missing hint costs time, and can turn a catch into BAD when a crashing case comes first in list order
+(the safe side).
 """
 import ast
 import concurrent.futures
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -37,6 +49,19 @@ GUARD = os.path.join(HERE, "..", "plugin", "scripts", "guard.py")
 SELFTEST = os.path.join(HERE, "selftest.py")
 REPO = os.path.abspath(os.path.join(HERE, ".."))
 USAGE = "usage: tests/guard-mutants.py [-j N] [--changed[=REF]]"
+HINTS_FILE = os.path.join(HERE, ".guard-mutants-hints.json")  # item 45: mutant -> the case that caught it cleanly
+HINTS = {}
+# a first red case holding one of these is a crash, not a catch: a Traceback, the guard's exit, or the guard's own
+# error handler, which turns an exception into an ask ("devproc guard error ...")
+CRASH_MARKS = ("Traceback", "got=EXIT", "devproc guard error")
+
+
+def hint_key(label, old, new):
+    """A hint belongs to one exact change: a defect re-planted under the same label starts without one."""
+    return "%s %s" % (label, hashlib.sha256(("%s\0%s" % (old, new)).encode()).hexdigest()[:12])
+
+
+RED_CASE = re.compile(r"BAD  (.+?)\s+want=")
 
 MUTANTS = [
     ("privacy patterns not used", "    pats.update(PRIVACY_PATTERNS)\n", "\n"),
@@ -93,7 +118,10 @@ MUTANTS = [
     ('heredoc bodies not scanned', '                hits += sc.lines("", "<here-document>", b)\n        if kind == "tag":', '                pass\n        if kind == "tag":'),
     ('staged lines not scanned', '            hits += sc.patch(r.stdout.decode(errors="replace"), reader(top, mode))', '            pass'),
     ("--author ignored", '        if label == "<author>" and author:', '        if False:'),
-    ("tag list scanned", 'if kind == "tag" and (not pos or names & {"-l", "--list", "-d", "--delete", "-v", "--verify"}):', 'if False:'),
+    # item 45: re-planted so a listing is scanned without crashing on its missing tag name (`if False:` crashed)
+    ("tag list scanned", 'if kind == "tag" and (not pos or names & {"-l", "--list", "-d", "--delete", "-v", "--verify"}):',
+     'if kind == "tag" and (not pos or names & {"-l", "--list", "-d", "--delete", "-v", "--verify"}):\n'
+     '        pos = pos or [""]\n    if False:'),
     ('gh text flags missed', '            if name in GH_TEXT or (name == "-d" and group in ("gist", "repo")) or (', '            if (name == "-d" and group in ("gist", "repo")) or ('),
     ("gh files missed", '            elif name in GH_FILE:\n', '            elif name in ():\n'),
     ("gh write not asked", '    publishes = False if reads else "push" if (group, action) in GH_PUSH else "publish"', "    publishes = False"),
@@ -104,7 +132,7 @@ MUTANTS = [
     ("close comment not read", '    closing = action == "close" and group in ("pr", "issue")', "    closing = False"),
     ("head name not scanned", '                texts.append(("<head>", val if', '                0 and texts.append(("<head>", val if'),
     ("gh api merge not a push", '"push" if any(GH_API_PUSH.search(x)', '"push" if False and any(GH_API_PUSH.search(x)'),
-    ('gh unreadable file passes', '                if body is None:\n                    raise ScanError("cannot read the text given with %s', '                if False:\n                    raise ScanError("cannot read the text given with %s'),
+    ('gh unreadable file passes', '                if body is None:\n                    raise ScanError("cannot read the text given with %s', '                if body is None:\n                    body = ""  # item 45: an empty text, not a crash\n                if False:\n                    raise ScanError("cannot read the text given with %s'),
     ("gh tag name missed", '            texts.append(("<tag name>", words[2]))', '            pass'),
     ("outward deny dropped", '            deny.append(privacy_deny("`%s`" % what, hits, note))', '            pass'),
     ("mcp forge skipped", "        forge = mcp_forge(tool, tin, cwd)", "        forge = None"),
@@ -114,7 +142,7 @@ MUTANTS = [
     ("mcp _read tools ask", r'|[_-](read|get|list|search|view)$")', r'")'),
     ("api --input body not a field", "                    fields.append(body)  # --input", "                    pass  # --input"),
     ("unknown option before the action trusted", "                unsure = True  # gh may", "                unsure = False  # gh may"),
-    ("one-word alias reads", "    reads = (group in GH_READ and (", "    reads = ((group in GH_READ or not action) and ("),
+    ("one-word alias reads", "    reads = (group in GH_READ and (", "    reads = not action or (group in GH_READ and ("),
     ("--help not read", '             and not unsure) or "--help" in rest or "-h" in rest', "             and not unsure)"),
     ("pr new not a create", 'GH_CREATE = ("create", "new")', 'GH_CREATE = ("create",)'),
     ("repo sync REPO not a push", '        publishes = "push"  # gh repo sync', "        pass  # gh repo sync"),
@@ -227,7 +255,7 @@ MUTANTS = [
     # state counts as a change' became the tree-state defects below)
     ('unattended commit gate not called', '            if kind in ("commit", "merge", "commit-tree"):  # before', '            if False:  # before'),
     ('merge not gated', '            if kind in ("commit", "merge", "commit-tree"):  # before', '            if kind in ("commit", "commit-tree"):  # before'),
-    ('commit without a verify run accepted', '        if not runs:\n            return UNATTENDED_COMMIT % "no verify run', '        if False:\n            return UNATTENDED_COMMIT % "no verify run'),
+    ('commit without a verify run accepted', '        if not runs:\n            return UNATTENDED_COMMIT % "no verify run', '        if not runs:\n            return None and UNATTENDED_COMMIT % "no verify run'),
     ('red verify accepted', '        if red or not any(c == "0" for _, c in codes):', '        if False:'),
     ('verify with no check run accepted', '        if red or not any(c == "0" for _, c in codes):', '        if red:'),
     ('gate outside unattended mode', '        if not os.path.lexists(os.path.join(dp, "UNATTENDED")) or mandate_stale(dp):\n            return None\n        opts, pos', '        if False:\n            return None\n        opts, pos'),
@@ -601,7 +629,8 @@ def run_one(tmp, i, label, old, new, src):
         f.write(src if old is None else src.replace(old, new))
     cwd = os.path.join(d, "cwd")  # never the caller's folder: it may be a live devproc folder (M-10)
     os.makedirs(cwd)
-    env = dict(os.environ, SELFTEST_FAIL_FAST="1")
+    env = dict(os.environ, SELFTEST_FAIL_FAST="1", SELFTEST_JOBS="1",
+               SELFTEST_FIRST=HINTS.get(hint_key(label, old, new), "") if old is not None else "")
     r = subprocess.run([sys.executable, "-I", SELFTEST, g], capture_output=True, text=True, timeout=600,
                        cwd=cwd, env=env, stdin=subprocess.DEVNULL)
     first = next((l for l in r.stdout.splitlines() if l.startswith("BAD  ")), None)
@@ -609,6 +638,13 @@ def run_one(tmp, i, label, old, new, src):
     if r.returncode == 1 and first is None:  # exit 1 with no red case: a crash, not a catch (M-02)
         err = (r.stderr.strip().splitlines() or ["no stderr"])[-1]
         return label, "crashed", "selftest exit 1 with no red case (%s)" % err
+    if (r.returncode == 1 and any(c in first for c in CRASH_MARKS)) or "Traceback" in r.stderr:
+        # item 45: the first red case is the copy crashing (a Traceback, the guard's exit, or the guard's own
+        # error handler turning an exception into an ask), or the self-test itself did: no catch (M-02)
+        return label, "crashed", "the first red case is a crash: %s" % (first or last)[:160]
+    m = RED_CASE.match(first or "")
+    if old is not None and r.returncode == 1 and m:  # only a clean catch becomes a hint
+        HINTS[hint_key(label, old, new)] = m.group(1)
     return label, r.returncode, "%s" % (first or last)
 
 
@@ -654,6 +690,11 @@ def main(argv):
     if not picked:
         return 0
     index = {tuple(m): i for i, m in enumerate(MUTANTS, 1)}
+    try:  # item 45: the last run's catching cases (a bad or missing file: no hints)
+        with open(HINTS_FILE, encoding="utf-8") as f:
+            HINTS.update({k: v for k, v in json.load(f).items() if isinstance(k, str) and isinstance(v, str)})
+    except (OSError, ValueError, AttributeError):
+        pass
     tmp = tempfile.mkdtemp(prefix="devproc-guard-mutants-")
     survived, broken = [], []
     t0 = time.time()
@@ -683,6 +724,13 @@ def main(argv):
             pool.shutdown(wait=True, cancel_futures=True)  # Ctrl-C: queued mutants are not started
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            keep = {hint_key(*m) for m in MUTANTS}  # a removed or re-planted defect's hint goes
+            with open(HINTS_FILE + ".tmp", "w", encoding="utf-8") as f:
+                json.dump({k: v for k, v in HINTS.items() if k in keep}, f, indent=0, sort_keys=True)
+            os.replace(HINTS_FILE + ".tmp", HINTS_FILE)
+        except OSError:
+            pass  # no hints next time: the run only takes longer
     print("guard mutants: %d/%d caught (%d at a time, %.0f s)" % (
         len(picked) - len(survived) - len(broken), len(picked), jobs, time.time() - t0))
     return 1 if survived or broken else 0

@@ -2,9 +2,12 @@
 """Tests for plugin/scripts/unattended.py, the owner's switch for unattended mode.
 
 usage: unattended-test.py [UNATTENDED_PY]     run the cases (default: the repo's script)
-       unattended-test.py --mutants           each planted defect in a copy must turn the cases red
-Exit 0 = every case passed (or every mutant was caught); 1 = a case failed or a mutant survived.
+       unattended-test.py --mutants [-j N]    each planted defect in a copy must turn the cases red
+                                              (after a control run; N at a time, default the CPUs up to 8)
+Exit 0 = every case passed (or every mutant was caught); 1 = a case failed or a mutant survived;
+2 = usage. A mutant is caught only with exit 1 and a first red case that is no crash.
 """
+import concurrent.futures
 import json
 import os
 import re
@@ -28,7 +31,8 @@ MUTANTS = [
     ("default branch accepted", "if branch in DEFAULT_BRANCHES or", "if False or"),
     ("branch not from the task", "    branch = task_branch(task)\n", "    branch = git(root, \"symbolic-ref\", \"--short\", \"HEAD\")\n"),
     ("status ignores the checkout", " and head == m.get(\"branch\")", ""),
-    ("no origin accepted", "    if not common or len(urls) != 1:\n", "    if False:\n"),
+    # item 45: planted so the copy runs on (with no origin it pushes nowhere) instead of crashing on urls[0]
+    ("no origin accepted", '    if not common or len(urls) != 1:\n', '    urls = urls or [""]\n    if not common or len(urls) != 1:\n'),
     ("deploy branch accepted", '"develop", "dev", "trunk", ', ""),
     ("push destination not the task branch", '"HEAD:refs/heads/" + m["branch"]], cwd, dry)', '"HEAD:refs/heads/main"], cwd, dry)'),
     ("push follows tags", '["git", "push", "--no-follow-tags", "--recurse-submodules=no", m["pushurl"],\n              "HEAD:',
@@ -79,8 +83,9 @@ MUTANTS = [
     ("pause takes another task's switch", '        if m is not None and m.get("task") == task:', "        if m is not None:"),
     ("gate lines not written", '            f.write("%s- %s %s\\n" % ("\\n" if ends_open else "", now(), " ".join(text.split())))',
      "            pass"),
-    ("a write failure lost silently", "        except OSError as e:  # a switch file could not be written",
-     "        except ZeroDivisionError as e:  # a switch file could not be written"),
+    # item 45: re-planted: the error is swallowed, the note dropped (ZeroDivisionError let it crash instead)
+    ("a write failure lost silently", "    notes = (([note] if note else [])",
+     "    notes = (([note] if note and 'could not be written' not in note else [])"),
     ("status keeps a stale autonomous switch", '        if a.get("task") == task:', "        if True:"),
     # item 25 (0.2.17): the Push click pass
     ("push header not checked", 'if isinstance(q, dict) and q.get("header") == PUSH_HEADER]', "if isinstance(q, dict)]"),
@@ -115,7 +120,8 @@ MUTANTS = [
      '    t = re.sub(r"\\s*\\(Recommended\\)\\s*$", "", answer.strip())[:500]'),
     ("mandate keeps the Recommended mark", '    t = " ".join(re.sub(r"\\s*\\(Recommended\\)\\s*$", "", answer.strip()).split())[:500]',
      '    t = " ".join(answer.strip().split())[:500]'),
-    ("empty mandate accepted", " or mandate_text(mandates[0]) is None):", "):"),
+    # item 45: planted where an empty answer becomes text, so no later check crashes on None
+    ("empty mandate counted as an answer", "    return t or None\n", "    return t\n"),
     ("two Mandate answers accepted", "(len(mandates) != 1 or mandate_text", "(False or mandate_text"),
     ("a Mandate answer alone said nothing", 'recorded." if mandates else None)', 'recorded." if False else None)'),
     # item 43: gate lines with the clock's time
@@ -191,8 +197,12 @@ MUTANTS = [
      '                (root, task, "mandate: \\"%s\\" (the owner\'s Mandate'),
     ("a refused switch keeps the new Range", "                if old is not None:\n                    set_range(root, task, old)",
      "                if False:\n                    set_range(root, task, old)"),
-    ("mandate gate line before the switch", "            elif old is not None:\n                gate_line(root, task, \"mandate: ",
-     "            elif True:\n                gate_line(root, task, \"mandate: "),
+    # item 45: the gate line written before the switch, so a refused switch still records it (no crash)
+    ("mandate gate line before the switch",
+     "            try:\n                note = set_mode(root, picked[0], cwd, \"the owner's choice prompt\")",
+     "            if old is not None and not default:\n                gate_line(root, task, \"mandate: \\\"%s\\\" "
+     "(the owner's Mandate answer, recorded by the hook)\" % text)\n"
+     "            try:\n                note = set_mode(root, picked[0], cwd, \"the owner's choice prompt\")"),
     # item 35: the Post click pass
     ("post header not checked", 'if isinstance(q, dict) and q.get("header") == POST_HEADER]', "if isinstance(q, dict)]"),
     ("post label not checked", 're.sub(r"\\s*\\(Recommended\\)\\s*$", "", a.strip()) == POST_LABEL]', "a]"),
@@ -272,9 +282,22 @@ def project(root, name, task="2026-12-04-item-9-x", status="open", on_branch=Tru
     return d
 
 
+def in_order(text, *parts):
+    """Every part is in text, each after the one before it (item 45: a check that is red, never a crash)."""
+    at = 0
+    for p in parts:
+        k = text.find(p, at)
+        if k < 0:
+            return False
+        at = k + len(p)
+    return True
+
+
 def run(script, args, cwd, stdin="", env=None):
     r = subprocess.run([sys.executable, "-I", script] + args, cwd=cwd, input=stdin, capture_output=True,
                        text=True, env=env or ENV)
+    if "Traceback" in r.stderr:  # item 45: on stderr, so --mutants sees a crash wherever a check cuts its detail
+        print("CRASH: a Traceback from %s %s" % (os.path.basename(script), " ".join(args)[:80]), file=sys.stderr)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -494,7 +517,7 @@ def cases(script):
               and remote_ref(os.path.join(root, "f-r3"), "refs/heads/item-9-x") is None, out)
         d = started(root, "r4")
         switch(script, d)
-        m = mandate(d)
+        m = mandate(d) or {}  # item 45: a switch that failed leaves none: the cases below go red, no crash
         m["repo"] = os.path.join(root, "other", ".git")
         with open(os.path.join(d, ".claude", "devproc", "UNATTENDED"), "w") as fh:
             json.dump(m, fh)
@@ -518,10 +541,9 @@ def cases(script):
         check("pr: an odd base name -> exit 1", rc == 1 and "odd base" in out, out)
         # ship (item 23): push, then the pull request, in one command; the PR is checked before the push
         rc, out = run(script, ["ship", "--title", "T", "--body-file", "b.md", "--draft", "--dry-run"], d)
-        check("ship: push first, then the PR, exact commands", rc == 0 and out.index(
-            "would run: git push --no-follow-tags --recurse-submodules=no %s.git HEAD:refs/heads/item-9-x" % d)
-              < out.index("would run: gh pr create --repo example/demo --head item-9-x --title T --body-file b.md "
-                          "--draft") if "gh pr create" in out and "git push" in out else False, out)
+        check("ship: push first, then the PR, exact commands", rc == 0 and in_order(
+            out, "would run: git push --no-follow-tags --recurse-submodules=no %s.git HEAD:refs/heads/item-9-x" % d,
+            "would run: gh pr create --repo example/demo --head item-9-x --title T --body-file b.md --draft"), out)
         fake = os.path.join(root, "fakebin")
         os.makedirs(fake)
         with open(os.path.join(fake, "gh"), "w") as fh:
@@ -1259,7 +1281,7 @@ def cases(script):
             fh.write("## Gates\n- 2026-12-07T10:00:00+07:00 x")  # no newline at the end
         rc, out = run(script, ["gate", "y"], d)
         lines = decisions_md(d).splitlines()
-        check("43 a file without a final newline: the new line starts a line of its own", rc == 0
+        check("43 a file without a final newline: the new line starts a line of its own", rc == 0 and len(lines) > 2
               and lines[1] == "- 2026-12-07T10:00:00+07:00 x" and lines[2].endswith("y (written by the agent: devproc gate)"),
               decisions_md(d))
         rc, out = run(script, ["gate", "z", "--dry-run"], d)
@@ -1273,30 +1295,59 @@ def cases(script):
     return 0 if all(results) else 1
 
 
-def mutants():
+def run_copy(tmp, i, text):
+    """The cases against one copy of the script: (exit code, first red case line, a crash: the first red case
+    quotes a Traceback of the copy, or this test itself ended in one)."""
+    p = os.path.join(tmp, "m%d.py" % i)
+    with open(p, "w") as f:
+        f.write(text)
+    r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), p], capture_output=True, text=True,
+                       timeout=900, stdin=subprocess.DEVNULL)
+    first = next((ln for ln in r.stdout.splitlines() if ln.startswith("BAD")), "")
+    return r.returncode, first, "Traceback" in first or "Traceback" in r.stderr
+
+
+def mutants(jobs):
+    """Item 45: a control run of the unchanged script first; then the planted defects, `jobs` at a time. A
+    defect counts as caught only with exit 1 and a first red case that is no crash: that line quotes no
+    Traceback of the copy, and the test itself ends in none (M-02, F-35); a defect whose text does not occur
+    exactly once is red, never skipped (A-028)."""
     src = open(SCRIPT).read()
     tmp = tempfile.mkdtemp(prefix="devproc-unattended-mutants-")
     bad = 0
     try:
-        for i, (label, old, new) in enumerate(MUTANTS, 1):
-            if src.count(old) != 1:
-                print("BAD  %-40s the change does not apply (found %d times)" % (label, src.count(old)))
-                bad += 1
-                continue
-            p = os.path.join(tmp, "m%d.py" % i)
-            with open(p, "w") as f:
-                f.write(src.replace(old, new))
-            r = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), p], capture_output=True, text=True)
-            caught = r.returncode == 1
-            bad += not caught
-            print("%s  %-40s %s" % ("ok " if caught else "BAD", label, (r.stdout.strip().splitlines() or ["?"])[-1]))
+        rc, first, tb = run_copy(tmp, 0, src)
+        print("%s  %-40s exit %d%s" % ("ok " if rc == 0 and not tb else "BAD", "control: unchanged script", rc,
+                                      " (a crash)" if tb else ""), flush=True)
+        if rc != 0 or tb:
+            print("unattended mutants: not run, the unchanged script fails its cases")
+            return 1
+        with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+            futs = []
+            for i, (label, old, new) in enumerate(MUTANTS, 1):
+                n = src.count(old)
+                futs.append((label, n, pool.submit(run_copy, tmp, i, src.replace(old, new)) if n == 1 else None))
+            for label, n, fut in futs:  # in list order
+                if fut is None:
+                    print("BAD  %-40s the change does not apply (found %d times)" % (label, n), flush=True)
+                    bad += 1
+                    continue
+                rc, first, tb = fut.result()
+                caught = rc == 1 and first != "" and not tb
+                bad += not caught
+                why = "a crash, not a catch" if tb else "no red case" if not first else first[:120]
+                print("%s  %-40s exit %d, %s" % ("ok " if caught else "BAD", label, rc, why), flush=True)
     finally:
         shutil.rmtree(tmp)
-    print("unattended mutants: %d/%d caught" % (len(MUTANTS) - bad, len(MUTANTS)))
+    print("unattended mutants: %d/%d caught (%d at a time)" % (len(MUTANTS) - bad, len(MUTANTS), jobs))
     return 0 if bad == 0 else 1
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--mutants"]:
-        sys.exit(mutants())
+    if sys.argv[1:2] == ["--mutants"]:
+        a = sys.argv[2:]
+        if a and not (len(a) == 2 and a[0] == "-j" and a[1].isdigit() and int(a[1]) > 0):
+            print(__doc__)
+            sys.exit(2)
+        sys.exit(mutants(int(a[1]) if a else min(8, os.cpu_count() or 1)))
     sys.exit(cases(os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else SCRIPT))

@@ -23,6 +23,13 @@ for k in [k for k in ENV if k.startswith(("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX
 SESS = "Claude" + "-Session: https://claude" + ".ai/code/session_0" + "1AbCdEfGhIjKlMnOpQrStUvW"
 
 
+def crash_said(name, r):
+    """Item 45: tracker.py ended in a Traceback: say so on stderr, so tracker-mutants sees a crash wherever a case's
+    line cuts the output (rule M-02)."""
+    if "Traceback" in (r.stderr or ""):
+        print("CRASH %s: a Traceback from tracker.py" % name, file=sys.stderr)
+
+
 def project(tmp, name, tracker=None, raw=None):
     d = os.path.join(tmp, name)
     os.makedirs(os.path.join(d, ".claude", "devproc"))
@@ -212,6 +219,7 @@ def main(argv):
             calls()
             r = subprocess.run([sys.executable, "-I", script, "--root", root] + args, capture_output=True,
                                text=True, env=env, cwd=tmp, stdin=subprocess.DEVNULL, timeout=60)
+            crash_said(name, r)
             got_calls = calls()
             # post sends a private copy of the scanned file: same name, another folder
             got_calls = [[("<copy of %s>" % os.path.basename(w)) if os.path.isabs(w) and w != os.path.abspath(note)
@@ -228,6 +236,7 @@ def main(argv):
         r = subprocess.run(["git", "-C", G, "checkout", "-q", good_head], env=ENV, capture_output=True)
         r = subprocess.run([sys.executable, "-I", script, "--root", G, "verify", tbold, base], capture_output=True,
                            text=True, env=ENV, cwd=tmp, timeout=60)
+        crash_said("verify: every subject names an item", r)
         ok = r.returncode == 0 and "1 commit(s)" in r.stdout
         bad += not ok
         print("%s  %-40s want=exit0 got=exit%d" % ("ok " if ok else "BAD", "verify: every subject names an item",
@@ -270,6 +279,7 @@ def main(argv):
         for name, root, args, want, must in more:
             r = subprocess.run([sys.executable, "-I", script, "--root", root] + args, capture_output=True, text=True,
                                env=ENV, cwd=tmp, stdin=subprocess.DEVNULL, timeout=60)
+            crash_said(name, r)
             ok = r.returncode == want and must in r.stdout and not os.path.exists(os.path.join(R3, "x..HEAD"))
             bad += not ok
             print("%s  %-40s want=exit%d got=exit%d %s" % ("ok " if ok else "BAD", name, want, r.returncode,

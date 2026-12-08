@@ -118,7 +118,9 @@ In unattended mode, when the mandate's Range names merge (and release), steps 1 
   - It keeps the git exclude lines for kept files, so evidence is not committed by accident. The marker above each kept line names this directory, so another install that shares the exclude file (a worktree, or a linked file) never removes it.
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
-## Test evidence (2026-12-07, version 0.2.25)
+## Test evidence (2026-12-08, version 0.2.26)
+
+0.2.26: faster tests, the same protection (item 45). Nothing changes for a project: the plugin's code is the same but for its version. The guard self-test runs its cases in parallel groups and prints the same lines; the planted-defect runners run in parallel after a control run and count a defect as caught only when its first red case is no crash. Guard self-test 708/708, all 362 guard planted defects caught (899 s on 8 CPUs, 1795 s before), unattended 181/181 with 152/152 defects caught, tracker 93/93 with 43/43, installer 118/118 defects, kill sweep and serial e2e 0 failures.
 
 0.2.25: git's short options (item 28). Git takes any unique prefix of a long option (`--mess` for `--message`); the guard now denies a short form of an option it reads, in commit, tag, merge, notes, commit-tree and push, and asks for the full spelling. A push through a git alias is read with the alias's options, alias chains are followed, and an alias the command sets or reads itself (`-c alias.x=push`, `GIT_CONFIG*`, `HOME=`) asks with "scan NOT run". Guard self-test 707/707, all 362 guard planted defects caught, the new abbrev-test (239 full git options, none taken for a short form).
 
