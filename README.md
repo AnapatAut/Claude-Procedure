@@ -11,7 +11,7 @@ Requirements: `python3` 3.8 or later, `git`, and the Claude Code CLI. Tested on 
 
 | Piece | Where | What it does |
 |---|---|---|
-| Rules (4 files, about 50 lines) | `<dir>/.claude/rules/devproc/` | always-on procedure: precedence, modes and stop list, git and DB safety, baseline / verify / mistakes / decisions. Project-owned: edit freely. |
+| Rules (4 files, about 60 lines) | `<dir>/.claude/rules/devproc/` | always-on procedure: precedence, modes and stop list, git and DB safety, baseline / verify / mistakes / decisions, files changed with the host's edit tools. Project-owned: edit freely. |
 | Config | `<dir>/.claude/devproc/config.json` | typecheck / test / lint / build commands, extra leak patterns, ignored paths, privacy exceptions |
 | Private names (optional, per user) | `~/.config/devproc/private-names` | this machine's host, user, client and project names, one per line; never in a repo. Not written by the installer |
 | Mistakes ledger | `<dir>/.claude/devproc/MISTAKES.md` | rules, ledger, recurrence ladder |
@@ -155,6 +155,7 @@ Run the commands below from that folder. Every command is a dry run unless `--ap
 ## Limits
 
 - Hooks and rules are best-effort, as the Claude Code docs say.
+- **Edit tools (since 0.2.29):** the rule `30-work.md` has the agent change files with the host's edit tools (Claude Code: Edit and Write), not with `sed -i`, inline python or heredocs, so each change shows its diff and an autonomous run brings no host prompt for it. Nothing enforces it: the guard does not refuse a shell edit. A bulk mechanical change may use a script, with its full diff in the presentation.
 - **Pushes it cannot see:** a push from inside a script file, a `gh` command that pushes, or a shell alias or function that wraps `git push`. Git aliases (`git p` = push) are seen.
 - **Leak scan range:** it covers commits not on the target remote's tracking refs. A remote with no tracking refs, or a URL target, means the whole history is scanned.
   - A secret on another local branch also blocks the push. This is on purpose.

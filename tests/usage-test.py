@@ -160,6 +160,10 @@ MODE_MUST = [
     ("mode", "A Mode click alone keeps a Range already in `TASK.md`", "mode: a Range already there is kept"),
     ("rule", "a Mode click alone on an empty Range means the whole task", "the rule: a Mode click alone"),
     ("guide", "a Mode click alone keeps a Range already there", "the guide: a Mode click alone"),
+    # item 26: files changed with the host's edit tools, read commands plain
+    ("rule30", "Change the project's files with the host's edit tools", "rule 30: edit tools"),
+    ("rule30", "the presentation then shows its full diff", "rule 30: a bulk change shows its diff"),
+    ("rule30", "Keep shell read commands plain", "rule 30: plain read commands"),
 ]
 # item 44: the default Range the skills name is the one the hook writes (unattended.py's DEFAULT_RANGE)
 DEFAULT_IN = ("start", "decision", "mode", "guide")
