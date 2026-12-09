@@ -31,17 +31,32 @@ Only a clean catch is saved as a hint, so a mutant caught only by crashes never 
 in list order. A hint never makes a false catch (the first red case must still be clean in that run); a
 missing hint costs time, and can turn a catch into BAD when a crashing case comes first in list order
 (the safe side).
+Item 48 (D-01): the self-test's setup (its repos and files, and the case list built from them; about 7 s)
+is built once per worker slot, with the unchanged guard, before the control (SELFTEST_SETUP_SAVE); each
+self-test then loads its slot's setup instead of building it (SELFTEST_SETUP_LOAD, in the slot's fixed
+folder SELFTEST_TMP). The setup's own guard calls (tree-state, two hook calls) are the unchanged guard's,
+so a mutant is tested by the cases only. The control runs in every slot's loaded setup, so a setup that does
+not load right stops the run. The setup's push and post passes last 10 minutes from its build: a slot's
+setup older than REBUILD_AGE is built again before a self-test loads it (and the self-test refuses one older
+than its SETUP_MAX_AGE); a rebuilt setup passes the control again before use; a self-test still running
+60 s before its setup's passes run out is stopped as hung (never a catch). Each self-test and build runs in
+a session of its own: on a timeout its whole process group is killed before its slot is used again, and on
+Ctrl-C every running one is killed and none starts.
 """
 import ast
 import concurrent.futures
 import hashlib
 import json
 import os
+import queue
 import re
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -610,12 +625,159 @@ def pick_changed(ref, src):
     return [m for m in MUTANTS if tuple(m) not in before or on_lines(src, m[1], guard_lines)]
 
 
-def run_one(tmp, i, label, old, new, src):
-    """One mutant: a copy of the guard with one change, the self-test against it from a scratch folder.
-    old None: the control, the unchanged guard in the same setup."""
-    if old is not None and src.count(old) != 1:
-        return label, None, "the change does not apply (found %d times)" % src.count(old)
-    d = os.path.join(tmp, "m%d" % i)
+SLOTS = queue.Queue()  # item 48: the free worker slots; each has its own saved setup and fixed folder
+
+
+def slot_paths(tmp, k):
+    """Slot k's SELFTEST_TMP and its saved setup."""
+    return os.path.join(tmp, "slot%d" % k), os.path.join(tmp, "setup%d" % k)
+
+
+def remove_tree(p):
+    """Remove p, read-only folders included (a case makes a devproc folder read-only; a self-test that crashed
+    leaves its folder behind)."""
+    if not os.path.lexists(p):
+        return
+    for root, _dirs, _files in os.walk(p):
+        try:
+            os.chmod(root, os.stat(root).st_mode | stat.S_IWUSR | stat.S_IXUSR)
+        except OSError:
+            pass
+    shutil.rmtree(p, ignore_errors=True)
+
+
+def selftest_env(**kw):
+    """The environment of a self-test run: the caller's, without any SELFTEST_ setting of its own."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SELFTEST_")}
+    env.update(kw)
+    return env
+
+
+BUILT = {}  # slot -> (wall clock, monotonic clock) when its setup's build began; None: build it again
+BASE = []  # the unchanged guard's copy the setups are built with: guard.py, the folder to start in
+# the setup's click passes last PASS_LIFE s from its build (the self-test refuses a setup older than 420 s): a
+# slot's setup is built again once it is older than REBUILD_AGE, before a self-test loads it, and a self-test is
+# stopped as hung PASS_MARGIN s before its setup's passes run out (a run that outlives them would turn the allow
+# cases red: a false catch, review round 2)
+PASS_LIFE, PASS_MARGIN, REBUILD_AGE = 600, 60, 240
+BUILD_TIMEOUT = 600
+LIVE, LIVE_LOCK = set(), threading.Lock()  # the self-test and build processes running now
+STOPPING = threading.Event()  # set by kill_live: no new process starts after it
+
+
+class Stopped(Exception):
+    """The run is being stopped (an interrupt or an error): no new self-test or build starts."""
+
+
+def kill_group(p):
+    """Kill the process group p started (start_new_session: its own), while p is not yet reaped."""
+    if p.returncode is None:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def kill_live():
+    """Kill every running self-test's and build's group (an interrupt reaches only the main thread), and start no
+    new one."""
+    with LIVE_LOCK:
+        STOPPING.set()
+        live = list(LIVE)
+    for p in live:
+        kill_group(p)
+
+
+def run_group(args, cwd, env, timeout):
+    """subprocess.run in a session of its own: on a timeout the whole group is killed (the guard's and git's
+    children too), so nothing keeps writing into a slot the next self-test gets; kill_live() kills it on an
+    interrupt."""
+    with LIVE_LOCK:
+        if STOPPING.is_set():
+            raise Stopped()
+        p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                             text=True, cwd=cwd, env=env, start_new_session=True)
+        LIVE.add(p)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except BaseException:
+        kill_group(p)
+        p.communicate()
+        raise
+    finally:
+        with LIVE_LOCK:
+            LIVE.discard(p)
+    return subprocess.CompletedProcess(args, p.returncode, out, err)
+
+
+def pass_time_left(k):
+    """Seconds slot k's setup passes still have, less the margin."""
+    return BUILT[k][0] + PASS_LIFE - PASS_MARGIN - time.time()
+
+
+def clock_jumped(k):
+    """The wall clock moved apart from the monotonic one since slot k's build (the passes run on the wall clock)."""
+    wall, mono = BUILT[k]
+    return abs((time.time() - wall) - (time.monotonic() - mono)) > 30
+
+
+def build_one(tmp, k):
+    """Slot k's setup, built with the unchanged guard and saved; None, or what went wrong."""
+    g, cwd = BASE
+    slot, setup = slot_paths(tmp, k)
+    remove_tree(slot)
+    remove_tree(setup)
+    BUILT[k] = (time.time(), time.monotonic())
+    try:
+        r = run_group([sys.executable, "-I", SELFTEST, g], cwd,
+                      selftest_env(SELFTEST_TMP=slot, SELFTEST_SETUP_SAVE=setup, SELFTEST_SETUP_ONLY="1"), BUILD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        BUILT[k] = None
+        return "slot %d: the setup build did not end within %d s" % (k, BUILD_TIMEOUT)
+    except BaseException:  # stopped, or the build could not start: its setup is gone, build it again
+        BUILT[k] = None
+        raise
+    if r.returncode == 0 and os.path.isfile(os.path.join(setup, "setup.json")) and not os.path.lexists(slot):
+        return None
+    BUILT[k] = None
+    return "slot %d: exit %d (%s)" % (k, r.returncode, ((r.stdout + r.stderr).strip().splitlines() or ["no output"])[-1])
+
+
+def control_in(tmp, k):
+    """The unchanged guard in slot k's loaded setup (item 34, A-022: a red case from the setup would make every
+    mutant look caught): (True, its last line), or (False, what went wrong)."""
+    g, cwd = BASE
+    slot, setup = slot_paths(tmp, k)
+    remove_tree(slot)
+    try:
+        r = run_group([sys.executable, "-I", SELFTEST, g], cwd,
+                      selftest_env(SELFTEST_FAIL_FAST="1", SELFTEST_JOBS="1", SELFTEST_TMP=slot,
+                                   SELFTEST_SETUP_LOAD=setup), max(1, min(600, pass_time_left(k))))
+    except subprocess.TimeoutExpired as e:
+        return False, "slot %d: the control did not end within %d s" % (k, e.timeout)
+    last = ((r.stdout + r.stderr).strip().splitlines() or ["no output"])[-1]
+    if r.returncode != 0 or clock_jumped(k):
+        first = next((l for l in r.stdout.splitlines() if l.startswith("BAD  ")), last)
+        return False, "slot %d: selftest exit %d%s (%s)" % (k, r.returncode, ", the clock jumped" if clock_jumped(k)
+                                                            else "", first[:140])
+    return True, last
+
+
+def build_setups(tmp, n, src):
+    """Item 48: the self-test's setup, built once per slot with the unchanged guard and saved. Returns the
+    failures (empty when every slot's setup was saved)."""
+    BASE[:] = guard_copy(tmp, "base", src)
+    with concurrent.futures.ThreadPoolExecutor(n) as pool:
+        try:
+            return [e for e in pool.map(lambda k: build_one(tmp, k), range(n)) if e]
+        except BaseException:  # Ctrl-C: the builds are killed, not waited for
+            kill_live()
+            raise
+
+
+def guard_copy(tmp, i, text):
+    """A copy of the plugin's guard (text as its guard.py) with what the self-test runs through beside it."""
+    d = os.path.join(tmp, "m%s" % i)
     os.makedirs(os.path.join(d, "scripts"))
     # the plugin's bin/ beside the copy, as in the plugin: the unattended cases need its devproc-unattended
     os.symlink(os.path.join(os.path.dirname(GUARD), "..", "bin"), os.path.join(d, "bin"))
@@ -626,13 +788,38 @@ def run_one(tmp, i, label, old, new, src):
                os.path.join(d, "scripts", "tracker.py"))
     g = os.path.join(d, "scripts", "guard.py")
     with open(g, "w") as f:
-        f.write(src if old is None else src.replace(old, new))
+        f.write(text)
     cwd = os.path.join(d, "cwd")  # never the caller's folder: it may be a live devproc folder (M-10)
     os.makedirs(cwd)
-    env = dict(os.environ, SELFTEST_FAIL_FAST="1", SELFTEST_JOBS="1",
-               SELFTEST_FIRST=HINTS.get(hint_key(label, old, new), "") if old is not None else "")
-    r = subprocess.run([sys.executable, "-I", SELFTEST, g], capture_output=True, text=True, timeout=600,
-                       cwd=cwd, env=env, stdin=subprocess.DEVNULL)
+    return g, cwd
+
+
+def run_one(tmp, i, label, old, new, src):
+    """One mutant: a copy of the guard with one change, the self-test against it from a scratch folder, in a
+    free slot's saved setup."""
+    if src.count(old) != 1:
+        return label, None, "the change does not apply (found %d times)" % src.count(old)
+    g, cwd = guard_copy(tmp, i, src.replace(old, new))
+    k = SLOTS.get()
+    try:
+        if BUILT[k] is None or time.monotonic() - BUILT[k][1] > REBUILD_AGE:  # its passes would run out: build again
+            e = build_one(tmp, k)
+            if e:
+                return label, "error", "the setup could not be built again: %s" % e
+            ok, line = control_in(tmp, k)  # a rebuilt setup is proven like the first one
+            if not ok:
+                BUILT[k] = None
+                return label, "error", "the rebuilt setup fails the control: %s" % line
+        slot, setup = slot_paths(tmp, k)
+        remove_tree(slot)  # left by a self-test that crashed
+        env = selftest_env(SELFTEST_FAIL_FAST="1", SELFTEST_JOBS="1", SELFTEST_TMP=slot, SELFTEST_SETUP_LOAD=setup,
+                           SELFTEST_FIRST=HINTS.get(hint_key(label, old, new), ""))
+        r = run_group([sys.executable, "-I", SELFTEST, g], cwd, env, max(1, min(600, pass_time_left(k))))
+        if clock_jumped(k):
+            BUILT[k] = None  # the next self-test in this slot gets a setup built on the clock as it is now
+            return label, "error", "the clock jumped during the run: its setup's passes are not to be trusted"
+    finally:
+        SLOTS.put(k)
     first = next((l for l in r.stdout.splitlines() if l.startswith("BAD  ")), None)
     last = (r.stdout.strip().splitlines() or ["no output"])[-1]
     if r.returncode == 1 and first is None:  # exit 1 with no red case: a crash, not a catch (M-02)
@@ -643,7 +830,7 @@ def run_one(tmp, i, label, old, new, src):
         # error handler turning an exception into an ask), or the self-test itself did: no catch (M-02)
         return label, "crashed", "the first red case is a crash: %s" % (first or last)[:160]
     m = RED_CASE.match(first or "")
-    if old is not None and r.returncode == 1 and m:  # only a clean catch becomes a hint
+    if r.returncode == 1 and m:  # only a clean catch becomes a hint
         HINTS[hint_key(label, old, new)] = m.group(1)
     return label, r.returncode, "%s" % (first or last)
 
@@ -652,8 +839,8 @@ def run_safe(*args):
     """run_one; an error or a timeout is that mutant's result, never a lost run."""
     try:
         return run_one(*args)
-    except subprocess.TimeoutExpired:
-        return args[2], "hung", "the self-test did not end within 600 s"
+    except subprocess.TimeoutExpired as e:
+        return args[2], "hung", "the self-test did not end within %d s (its setup's passes run out after that)" % e.timeout
     except Exception as e:  # noqa: BLE001 - reported as this mutant's result
         return args[2], "error", "%s: %s" % (type(e).__name__, e)
 
@@ -699,15 +886,32 @@ def main(argv):
     survived, broken = [], []
     t0 = time.time()
     try:
+        n = min(jobs, len(picked))
+        failed = build_setups(tmp, n, src)
+        print("%s  %-40s %s" % ("BAD" if failed else "ok ", "setup: built once per slot", failed[0] if failed
+                                else "%d slot(s), %.0f s" % (n, time.time() - t0)), flush=True)
+        if failed:
+            print("guard mutants: not run, the self-test's setup could not be built")
+            return 1
         # control: the unchanged guard in the same setup must pass, or a red case comes from the setup
-        # (a file missing beside the copy) and every mutant would look caught (item 34, A-022)
-        _, rc, line = run_safe(tmp, 0, "control", None, None, src)
-        print("%s  %-40s selftest exit %s (%s)" % ("ok " if rc == 0 else "BAD", "control: unchanged guard", rc,
-                                                   line[:160]), flush=True)
-        if rc != 0:
+        # (a file missing beside the copy) and every mutant would look caught (item 34, A-022); item 48: in each
+        # slot's loaded setup, all at once (and again after each rebuild)
+        with concurrent.futures.ThreadPoolExecutor(n) as cpool:
+            try:
+                ctrl = list(cpool.map(lambda k: control_in(tmp, k), range(n)))
+            except BaseException:  # Ctrl-C: the controls are killed, not waited for
+                kill_live()
+                raise
+        red = [line for ok, line in ctrl if not ok]
+        print("%s  %-40s %s" % ("BAD" if red else "ok ", "control: unchanged guard",
+                                red[0] if red else "selftest exit 0 in %d slot(s) (%s)" % (n, ctrl[0][1][:120])),
+              flush=True)
+        if red:
             print("guard mutants: not run, the unchanged guard fails the self-test in this setup")
             return 1
-        pool = concurrent.futures.ThreadPoolExecutor(jobs)
+        for k in range(n):
+            SLOTS.put(k)
+        pool = concurrent.futures.ThreadPoolExecutor(n)
         try:
             futs = [pool.submit(run_safe, tmp, index[tuple(m)], m[0], m[1], m[2], src) for m in picked]
             for fut in futs:  # in list order, as each finishes
@@ -720,10 +924,14 @@ def main(argv):
                 if not ok:
                     survived.append(label)
                 print("%s  %-40s selftest exit %d (%s)" % ("ok " if ok else "BAD", label, rc, line[:160]), flush=True)
+        except BaseException:  # Ctrl-C or an error: the running self-tests are killed, not waited for
+            kill_live()
+            raise
         finally:
             pool.shutdown(wait=True, cancel_futures=True)  # Ctrl-C: queued mutants are not started
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        kill_live()  # nothing of this run outlives it (an interrupt during the setups or the controls)
+        remove_tree(tmp)
         try:
             keep = {hint_key(*m) for m in MUTANTS}  # a removed or re-planted defect's hint goes
             with open(HINTS_FILE + ".tmp", "w", encoding="utf-8") as f:

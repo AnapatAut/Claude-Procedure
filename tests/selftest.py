@@ -8,7 +8,8 @@ guard planted hook events, and compares each decision with the expected one.
 Exit 0 = every case matched. Exit 1 = a mismatch. Run against tests/mutant_noop.py it must
 exit 1, which proves the test can fail. This is the release test; the installer runs
 tests/smoke.py (a few of these cases) instead.
-Nothing outside the temp dir is touched; no network.
+Nothing outside the temp dir (SELFTEST_TMP when set) and the folder SELFTEST_SETUP_SAVE names is touched;
+no network.
 """
 import concurrent.futures
 import hashlib
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import shutil
 import tempfile
+import time
 
 GUARD = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else None
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
@@ -53,6 +55,23 @@ _JOBS = os.environ.get("SELFTEST_JOBS", "").strip()
 JOBS = (int(_JOBS) if _JOBS.isdigit() else 0) or min(8, os.cpu_count() or 1)
 FIRST = os.environ.get("SELFTEST_FIRST", "")
 REVERSE = os.environ.get("SELFTEST_REVERSE") == "1"
+# item 48 (D-01): the setup (the repos and files the cases run in, and the case list built from them) is 7 s of a
+# serial run; tests/guard-mutants.py builds it once per worker and loads it for each planted defect.
+# SELFTEST_TMP=<dir> runs in that folder (it must not exist; it is made, and removed at the end of a run that does
+# not crash) instead of a new temp folder. With it, SELFTEST_SETUP_SAVE=<dir> saves the built setup to <dir> (a new
+# folder), and with SELFTEST_SETUP_ONLY=1 the run then stops (exit 0, no case run); SELFTEST_SETUP_LOAD=<dir>
+# restores a setup saved at the same SELFTEST_TMP instead of building it, so the setup's own guard calls
+# (tree-state, two hook calls) are the saving run's. The guard's folder is kept out of the saved case list and put
+# back as this run's guard's; the cases' environments are saved as their difference from the test's own (no copy
+# of the caller's environment is written). The setup's push and post passes last 10 minutes from the build, so a
+# setup older than SETUP_MAX_AGE is refused (guard-mutants rebuilds a slot's setup well before that).
+SETUP_TMP = os.environ.get("SELFTEST_TMP", "")
+SETUP_SAVE = os.environ.get("SELFTEST_SETUP_SAVE", "")
+SETUP_LOAD = os.environ.get("SELFTEST_SETUP_LOAD", "")
+SETUP_ONLY = os.environ.get("SELFTEST_SETUP_ONLY") == "1"
+GUARD_ROOT_TOKEN = "@@selftest-guard-root@@"
+ENV_KEY = "@@selftest-env@@"  # a saved case environment: {"set": {name: value}, "unset": [name]} against ENV
+SETUP_MAX_AGE = 420  # seconds; a click pass written by the setup lasts 600 (unattended.py PASS_SECONDS)
 TMP = []
 
 
@@ -1407,6 +1426,11 @@ def privacy_cases(tmp, remote, me):
             ("another task in CURRENT, then back: push asks", revived("current"), A, "no valid unattended mandate"),
             ("closed seen by an Edit call, then open: push asks", revived("closed", tool="Edit"), A, "no valid unattended mandate"),
             ("worktree, closed, then open: push asks", revived("closed", worktree=True), A, "no valid unattended mandate"),
+            # item 48: the mandate read from a linked worktree by the guard under test (revived's own guard call
+            # is a saved setup's under tests/guard-mutants.py, D-01): its push URL (the test's bare remote) is
+            # named, which only the mandate file in the main checkout holds
+            ("worktree, open: mandate found from the worktree", revived(None, worktree=True), A,
+             "push the branch item-9-x to " + tmp),
             ("off the branch and back: mandate kept", revived("branch"), A, "push the branch item-9-x")):
         cases.append(("hook: unattended: " + label, sw("devproc-unattended push", d), want, must))
 
@@ -1560,13 +1584,122 @@ def run():
         print("selftest: a devproc command is still on the PATH given to the guard (%s): the PATH cases would "
               "not test what they say" % ", ".join(left))
         return 2
-    tmp = tempfile.mkdtemp(prefix="devproc-selftest-")
+    if (((SETUP_SAVE or SETUP_LOAD) and not SETUP_TMP) or (SETUP_SAVE and SETUP_LOAD)
+            or (SETUP_ONLY and not SETUP_SAVE)):
+        print("selftest: SELFTEST_SETUP_SAVE and SELFTEST_SETUP_LOAD need SELFTEST_TMP and exclude each other; "
+              "SELFTEST_SETUP_ONLY needs SELFTEST_SETUP_SAVE")
+        return 2
+    if SETUP_TMP:
+        tmp = os.path.abspath(SETUP_TMP)
+        try:
+            os.mkdir(tmp, 0o700)
+        except OSError as e:
+            print("selftest: SELFTEST_TMP: %s" % e)
+            return 2
+    else:
+        tmp = tempfile.mkdtemp(prefix="devproc-selftest-")
     TMP.append(tmp)
+    ENV["XDG_CONFIG_HOME"] = os.path.join(tmp, "xdg")
+    if SETUP_LOAD:
+        st = load_setup(tmp)
+    else:
+        built = time.time()
+        st = build_setup(tmp)
+        if SETUP_SAVE:
+            save_setup(tmp, st, built)
+            if SETUP_ONLY:
+                subprocess.run(["chmod", "-R", "u+w", tmp])
+                os.chdir(os.path.dirname(tmp))
+                subprocess.run(["rm", "-rf", tmp])
+                print("selftest: setup saved, no case run (SELFTEST_SETUP_ONLY=1)")
+                return 0
+    return run_cases(tmp, st)
+
+
+def guard_root_json():
+    """The guard's plugin folder (the copy guard-mutants made, or plugin/) as it is written inside a JSON string."""
+    return json.dumps(os.path.dirname(os.path.dirname(GUARD)), ensure_ascii=False)[1:-1]
+
+
+def env_out(st):
+    """The case list with each case's environment as its difference from ENV (no copy of the caller's)."""
+    cases = []
+    for case in st["cases"]:
+        ev = case[1]
+        if isinstance(ev, dict) and "_env" in ev:
+            env = ev["_env"]
+            ev = dict(ev, _env={ENV_KEY: {"set": {k: v for k, v in env.items() if ENV.get(k) != v},
+                                          "unset": sorted(k for k in ENV if k not in env)}})
+            case = (case[0], ev) + tuple(case[2:])
+        cases.append(case)
+    return dict(st, cases=cases)
+
+
+def env_in(st):
+    """env_out undone, against this run's ENV."""
+    for case in st["cases"]:
+        ev = case[1]
+        if isinstance(ev, dict) and isinstance(ev.get("_env"), dict) and ENV_KEY in ev["_env"]:
+            diff = ev["_env"][ENV_KEY]
+            env = {k: v for k, v in ENV.items() if k not in diff["unset"]}
+            env.update(diff["set"])
+            ev["_env"] = env
+    return st
+
+
+def save_setup(tmp, st, built):
+    """Item 48: the setup's files and its case list, with the guard's folder replaced by a token; built is the time
+    the setup began (its click passes last 10 minutes from then)."""
+    raw_root = os.path.dirname(os.path.dirname(GUARD))
+    if not raw_root.isascii() or '"' in raw_root or "\\" in raw_root:
+        raise RuntimeError("the guard's folder is not plain ASCII without quotes or backslashes: the token cannot "
+                           "stand for it in every form")
+    os.mkdir(SETUP_SAVE, 0o700)
+    files = os.path.join(SETUP_SAVE, "files")
+    subprocess.run(["cp", "-a", "--", tmp, files], check=True)
+    # a saved file naming the guard's folder would send a loading run to the saving run's guard
+    needle = os.path.dirname(os.path.dirname(GUARD)).encode()
+    for root, dirs, names in os.walk(files):
+        for n in names + [d for d in dirs if os.path.islink(os.path.join(root, d))]:
+            p = os.path.join(root, n)
+            if os.path.islink(p):
+                data = os.fsencode(os.readlink(p))
+            else:
+                with open(p, "rb") as f:
+                    data = f.read()
+            if needle in data:
+                raise RuntimeError("a setup file names the guard's folder: %s" % os.path.relpath(p, files))
+    text = json.dumps({"tmp": tmp, "built": built, "state": env_out(st)}, ensure_ascii=False)
+    root = guard_root_json()
+    text = text.replace(root + "/", GUARD_ROOT_TOKEN + "/").replace(root + '"', GUARD_ROOT_TOKEN + '"')
+    if root in text:  # a path that only starts like the guard's folder: it could not be put back right
+        raise RuntimeError("the guard's folder is in the setup in a form the token cannot stand for")
+    with open(os.path.join(SETUP_SAVE, "setup.json"), "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def load_setup(tmp):
+    """Item 48: restore a saved setup into tmp (the same folder it was built in) and return its case list."""
+    with open(os.path.join(SETUP_LOAD, "setup.json"), encoding="utf-8") as f:
+        saved = json.loads(f.read().replace(GUARD_ROOT_TOKEN, guard_root_json()))
+    if saved["tmp"] != tmp:
+        raise RuntimeError("the saved setup was built in %s, not in this SELFTEST_TMP" % saved["tmp"])
+    age = time.time() - saved["built"]
+    if not 0 <= age <= SETUP_MAX_AGE:  # its click passes would run out during the run: allow cases would go red
+        raise RuntimeError("the saved setup is %d s old (at most %d: its click passes last 600 s); build it again"
+                           % (age, SETUP_MAX_AGE))
+    subprocess.run(["cp", "-a", "--", os.path.join(SETUP_LOAD, "files") + "/.", tmp], check=True)
+    os.chdir(os.path.join(tmp, "cwd"))
+    return env_in(saved["state"])
+
+
+def build_setup(tmp):
+    """The repos and files the cases run in, and the case list built from them (item 48: guard-mutants saves it once
+    and loads it for each planted defect)."""
     # every guard call starts in a folder of this test: an event without a cwd makes the guard look at
     # the folder it was started in, and the caller's may be a live devproc folder (its switch files)
     os.makedirs(os.path.join(tmp, "cwd"))
     os.chdir(os.path.join(tmp, "cwd"))
-    ENV["XDG_CONFIG_HOME"] = os.path.join(tmp, "xdg")
     write(os.path.join(tmp, "xdg", "devproc", "private-names"), "# test list\n%s\n\n" % PRIV)
     remote = os.path.join(tmp, "remote.git")
     sh("git", "init", "-q", "--bare", remote)
@@ -1729,6 +1862,14 @@ def run():
     ]
 
     cases += privacy_cases(tmp, remote, me)
+    return {"clean": clean, "leaky": leaky, "worktree": worktree, "two": two, "badrx": badrx,
+            "untracked": untracked, "nogit": nogit, "cases": cases}
+
+
+def run_cases(tmp, st):
+    """The cases, in the setup build_setup made or load_setup restored."""
+    clean, leaky, worktree, two, badrx = st["clean"], st["leaky"], st["worktree"], st["two"], st["badrx"]
+    untracked, nogit, cases = st["untracked"], st["nogit"], st["cases"]
 
     def report(case, got, why):
         name, ev, want = case[:3]
@@ -1803,6 +1944,25 @@ def run():
     ok = FAKE_KEY not in why
     bad += not ok
     print("%s  %-26s secret not echoed in deny reason" % ("ok " if ok else "BAD", "deny reason"))
+    stop(ok)
+    # item 48: tree-state counts the names of untracked files, run here with the guard under test (the setup's
+    # tree.txt files are a saved setup's under tests/guard-mutants.py, D-01)
+    tsu = os.path.join(tmp, "tsu")
+    sh("git", "init", "-q", tsu)
+    write(os.path.join(tsu, "a.txt"), "a\n")
+    sh("git", "add", "a.txt", cwd=tsu)
+    sh("git", "commit", "-qm", "a", cwd=tsu)
+    states = []
+    for step in ("before", "after"):
+        if step == "after":
+            write(os.path.join(tsu, "new.txt"), "n\n")
+        states.append(subprocess.run([sys.executable, "-I", GUARD, "--tree-state", tsu], capture_output=True,
+                                     text=True, env=ENV, stdin=subprocess.DEVNULL, timeout=60))
+    ok = all(r.returncode == 0 and r.stdout.strip() for r in states) and states[0].stdout != states[1].stdout
+    bad += not ok
+    extra += 1
+    print("%s  %-26s want=a new hash got=%s" % ("ok " if ok else "BAD", "tree-state: an untracked name counts",
+                                               "a new hash" if ok else "the same hash or a failure"))
     stop(ok)
     for label, args, want, inp in privacy_cli(tmp, two, untracked):
         want, need = want if isinstance(want, tuple) else (want, "")  # need: a text the output must hold

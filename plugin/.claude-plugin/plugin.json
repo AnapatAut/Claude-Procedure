@@ -1,6 +1,6 @@
 {
   "name": "devproc",
-  "version": "0.2.27",
+  "version": "0.2.28",
   "description": "General dev procedure: push and DB guards, leak scan, and skills for baseline, verify, decisions, mistakes, presentation, close and a usage guide.",
   "author": {
     "name": "AnapatAut"
