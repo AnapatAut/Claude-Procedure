@@ -102,7 +102,7 @@ In unattended mode, when the mandate's Range names merge (and release), steps 1 
   - to the repo's local `.git/info/exclude`;
   - to Claude Code's plugin registry and cache, through `claude plugin`.
 
-  It never edits your Claude settings file, needs no sudo, and devproc makes no network calls itself.
+  It never edits your Claude settings file, needs no sudo, and devproc makes no network calls itself, except what you approve: `devproc ship` (push, pull request, release), and since 0.2.31 one `git ls-remote` to the pushed remote when a clicked GitHub release runs.
 - **Dry run unless `--apply` is given.** Running install twice changes nothing.
 - **Never replaces a file it did not write**, or one changed since install. A file already identical to a template counts as the project's own. In `settings.local.json` and the exclude file it only adds and removes its own entries.
 - **Before writing anything:**
@@ -119,6 +119,8 @@ In unattended mode, when the mandate's Range names merge (and release), steps 1 
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
 ## Test evidence (2026-12-08, version 0.2.27)
+
+0.2.31: fewer clicks at a task's end (item 49). A release is one Push click: the commit+push line names the tag and the notes file's sha256 (`tag=v<X> notes=<sha256>`), and the guard then lets the push of the branch with that annotated tag and `gh release create v<X> --verify-tag --notes-file <file>` through once each. The close asks one question, "Post and close (devproc)" / "Post (devproc)" / "Not yet", instead of the Post and "mark closed" pair. A project that changed its own `10-modes.md` keeps it on upgrade: copy the named-pair sentence from the diff the upgrade prints.
 
 0.2.30: a Stop hook (item 40). While a task is open in step-gated or autonomous mode, a turn that called tools and did not end with a choice prompt gets one note to the agent, which then asks the prompt it owed or ends the turn; the owner sees a "Stop hook says" line. Quiet for a plain answer with no tool call, while background tasks run, and in unattended mode. Rule `10-modes.md` and skill `/devproc:decision` add the wait prompt for an action the owner does outside the session ("Done, go on" / "Not yet"). A project that changed its own `10-modes.md` keeps it on upgrade: copy the sentence from the diff the upgrade prints.
 

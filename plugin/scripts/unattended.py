@@ -82,12 +82,20 @@ PUSH_LINE = re.compile(r"(?m)^[ \t>*`-]*devproc push:[ \t]+([A-Za-z0-9_][A-Za-z0
                        r"((?:[ \t]+[A-Za-z0-9_][A-Za-z0-9._/-]*=[0-9a-f]{40})+)[ \t`]*$")
 # commit + push in one click (item 35): the commit is not made yet; the line names its tree (git write-tree of the
 # staged files) and its parent (the branch's commit now)
+# item 49: the line may name a tag to make on that commit and push with the branch (tag=<name>), and with it the
+# sha256 of the release notes file for one `gh release create <tag> --verify-tag --notes-file <file>` (notes=<sha256>)
 COMMIT_PUSH_LINE = re.compile(r"(?m)^[ \t>*`-]*devproc commit\+push:[ \t]+([A-Za-z0-9_][A-Za-z0-9._-]*)[ \t]+"
                               r"([A-Za-z0-9_][A-Za-z0-9._/-]*)[ \t]+tree=([0-9a-f]{40})[ \t]+parent=([0-9a-f]{40})"
+                              r"(?:[ \t]+tag=([A-Za-z0-9_][A-Za-z0-9._-]*)(?:[ \t]+notes=([0-9a-f]{64}))?)?"
                               r"[ \t`]*$")
+# the one-time pass for the GitHub release of a commit+push click that named the notes (item 49, D-01)
+RELEASEPASS = os.path.join(".claude", "devproc", "RELEASEPASS")
 # the Post click (item 35): one tracker post the owner approved in a choice prompt, let through once by the guard
 POST_HEADER = "Post"
 POST_LABEL = "Post (devproc)"
+# item 49: the close asks one question; this label is the post's go and the owner's word to mark the task closed
+# once the post's read-back shows the text
+POST_CLOSE_LABEL = "Post and close (devproc)"
 POSTPASS = os.path.join(".claude", "devproc", "POSTPASS")
 # the one line a Post question carries: devproc post: <id> sha256=<the file's sha256>
 POST_LINE = re.compile(r"(?m)^[ \t>*`-]*devproc post:[ \t]+([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]+sha256=([0-9a-f]{64})[ \t`]*$")
@@ -855,10 +863,12 @@ def push_pass(root, cwd, question):
     nexts = COMMIT_PUSH_LINE.findall(question)
     if len(lines) + len(nexts) != 1:
         raise Refused("the Push question must carry exactly one line `devproc push: <remote> <ref>=<sha> ...` or "
-                      "`devproc commit+push: <remote> <branch> tree=<sha> parent=<sha>`")
+                      "`devproc commit+push: <remote> <branch> tree=<sha> parent=<sha> [tag=<name> [notes=<sha256>]]`")
     nxt = None
+    tag = notes = None
     if nexts:  # item 35: the commit not made yet; its tree (the staged files) and its parent (the branch now)
-        remote, branch, tree, parent = nexts[0]
+        remote, branch, tree, parent, tag, notes = nexts[0]
+        tag, notes = tag or None, notes or None
         full = full_ref(cwd, branch)
         if full != "refs/heads/" + branch or git(cwd, "symbolic-ref", "--quiet", "HEAD") != full:
             raise Refused("%s is not the branch checked out here" % branch)
@@ -867,9 +877,18 @@ def push_pass(root, cwd, question):
         if git(cwd, "write-tree") != tree:
             raise Refused("the staged files are not the tree %s the question names" % tree[:12])
         nxt = {"ref": full, "tree": tree, "parent": parent}
+        if tag:  # item 49: a new tag, made on the new commit after the click, pushed with the branch
+            if tag.endswith(".lock") or ".." in tag or git(cwd, "check-ref-format", "refs/tags/" + tag) is None:
+                raise Refused("%s is not a tag name git takes" % tag)
+            if not re.fullmatch(r"v[0-9][A-Za-z0-9._-]*", tag):  # review round 1: never HEAD, @ or a branch's name
+                raise Refused("%s is not a release tag: give it as v<version>, such as v1.2.3" % tag)
+            if (git(cwd, "rev-parse", "--verify", "-q", "refs/tags/" + tag) is not None
+                    or git(cwd, "rev-parse", "--verify", "-q", "refs/heads/" + tag) is not None):
+                raise Refused("%s exists here already: the tag is made after the click, on the new commit" % tag)
+            nxt["tag"] = "refs/tags/" + tag
         lines = [(remote, "")]
     remote, rest = lines[0]
-    refs, names = {}, ([nexts[0][1]] if nexts else [])
+    refs, names = {}, ([nexts[0][1]] + ([tag] if tag else []) if nexts else [])
     for item in rest.split():
         name, sha = item.split("=")
         full = full_ref(cwd, name)
@@ -904,14 +923,45 @@ def push_pass(root, cwd, question):
          "question": hashlib.sha256(question.encode()).hexdigest()}
     if nxt:
         p["next"] = nxt
+    if notes:  # item 49 (D-01): the release of that tag, with exactly that notes file, once; written before the push
+        # pass, so a failed write here leaves no push pass (review round 1); a failed push pass write removes it
+        # again below (review round 3), so no release pass outlives the note that says no pass was recorded
+        r = {"task": task, "repo": p["repo"], "remote": remote, "tag": tag, "notes": notes, "tree": nxt["tree"],
+             "parent": nxt["parent"], "fingerprint": p["fingerprint"], "at": p["at"], "expires": p["expires"],
+             "question": p["question"]}
+        rpath = os.path.join(root, RELEASEPASS)
+        with open(rpath + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(r, f, indent=2)
+            f.write("\n")
+        os.replace(rpath + ".tmp", rpath)
     path = os.path.join(root, PUSHPASS)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(p, f, indent=2)
-        f.write("\n")
-    os.replace(path + ".tmp", path)
+    try:
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(p, f, indent=2)
+            f.write("\n")
+        os.replace(path + ".tmp", path)
+    except OSError:
+        if notes:
+            remove(root, RELEASEPASS)  # no release pass without its push pass; if this fails too, the error says so
+        raise
     cmd = "git push %s %s" % (remote, " ".join(names))
     # printed without a user:token@ part (review round 3): DECISIONS.md and the note must not carry credentials
     to = ", ".join(re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@", r"\1", u) for u in urls.splitlines())
+    if nxt and tag:
+        rel = (" Then run exactly `gh release create %s --verify-tag --notes-file FILE` (FILE: the notes file whose "
+               "sha256 is %s), from the project's root, as its own command: the guard lets that one release through "
+               "once, without a second ask." % (tag, notes[:12])) if notes else ""
+        gate_line(root, task, "commit+push: \"%s\" for one commit of tree %s on %s, the tag %s on it, then `%s` to %s%s "
+                  "(the owner's Push answer, recorded by the hook; one push%s, %d minutes)"
+                  % (PUSH_LABEL, nxt["tree"][:12], nxt["parent"][:12], tag, cmd, to,
+                     ", then `gh release create %s` with notes sha256 %s" % (tag, notes[:12]) if notes else "",
+                     " and one release" if notes else "", PASS_SECONDS // 60))
+        return ("devproc: commit + tag + push pass recorded. Commit the staged files now as one commit (git commit, "
+                "nothing else staged or amended), make the annotated tag on it (`git tag -a %s -m <message> HEAD`), "
+                "then run exactly `%s`, which goes to %s, as its own command within %d minutes: the guard lets that "
+                "one push through once if the commit has exactly the staged tree and the branch's commit now as its "
+                "only parent, and %s is an annotated tag on that commit (the leak scan still runs).%s Tell the owner "
+                "where it went." % (tag, cmd, to, PASS_SECONDS // 60, tag, rel))
     if nxt:
         gate_line(root, task, "commit+push: \"%s\" for one commit of tree %s on %s, then `%s` to %s (the owner's "
                   "Push answer, recorded by the hook; one push, %d minutes)"
@@ -936,6 +986,7 @@ def push_note(root, cwd, pushes):
               if isinstance(a, str) and re.sub(r"\s*\(Recommended\)\s*$", "", a.strip()) == PUSH_LABEL]
     try:
         gone = remove(root, PUSHPASS)
+        gone = remove(root, RELEASEPASS) or gone  # item 49: a release pass goes with the push pass it came with
     except OSError as e:
         return ("devproc: the earlier push pass could not be removed (%s): no push pass recorded. Tell the owner."
                 % e)
@@ -960,7 +1011,7 @@ def file_sha256(path):
     return h.hexdigest()
 
 
-def post_pass(root, question):
+def post_pass(root, question, label=POST_LABEL):
     """Record the owner's Post click as a one-time pass for exactly the tracker post the question's line names
     (the item id and the file's sha256); returns the note for the agent. Raises Refused."""
     task = open_task(root)
@@ -979,27 +1030,34 @@ def post_pass(root, question):
     tracker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tracker.py")
     cmd = "python3 -I %s post %s FILE --sha256 %s" % (shlex.quote(tracker), item, sha)
     gate_line(root, task, "post: \"%s\" for %s, file sha256 %s (the owner's Post answer, recorded by the hook; one "
-              "post, %d minutes)" % (POST_LABEL, item, sha[:12], PASS_SECONDS // 60))
+              "post, %d minutes%s)" % (label, item, sha[:12], PASS_SECONDS // 60,
+                                       "; and the task marked closed once the post's read-back shows the text"
+                                       if label == POST_CLOSE_LABEL else ""))
+    close = (" The owner's answer also marks the task closed: once the post ran and its read-back shows the text, "
+             "set the task's Status line to closed (skill close, step 5); if the post fails, do not." if
+             label == POST_CLOSE_LABEL else "")
     return ("devproc: post pass recorded for %s (file sha256 %s). From the project's root, run exactly `%s` (FILE: "
             "the file whose sha256 that is) as its own command within %d minutes: the guard lets that one post "
-            "through once, without a second ask; tracker.py still scans the text and refuses a file that changed."
-            % (item, sha[:12], cmd, PASS_SECONDS // 60))
+            "through once, without a second ask; tracker.py still scans the text and refuses a file that changed.%s"
+            % (item, sha[:12], cmd, PASS_SECONDS // 60, close))
 
 
 def post_note(root, posts):
     """The note for the Post questions in one choice prompt. Every Post answer first removes an earlier pass; then
     exactly one "Post (devproc)" pick gets a new pass."""
-    picked = [q for q, a in posts
-              if isinstance(a, str) and re.sub(r"\s*\(Recommended\)\s*$", "", a.strip()) == POST_LABEL]
+    labels = [re.sub(r"\s*\(Recommended\)\s*$", "", a.strip()) if isinstance(a, str) else None for _, a in posts]
+    picked = [q for (q, _), lab in zip(posts, labels) if lab in (POST_LABEL, POST_CLOSE_LABEL)]
     try:
         gone = remove(root, POSTPASS)
     except OSError as e:
         return "devproc: the earlier post pass could not be removed (%s): no post pass recorded. Tell the owner." % e
     if len(posts) != 1 or len(picked) != 1:
-        return ("devproc: the Post answer was not \"%s\", so no post pass was recorded%s; a post asks as before."
-                % (POST_LABEL, " and the earlier one was removed" if gone else ""))
+        return ("devproc: the Post answer was not \"%s\" or \"%s\", so no post pass was recorded%s; a post asks as "
+                "before, and the task stays open." % (POST_LABEL, POST_CLOSE_LABEL,
+                                                      " and the earlier one was removed" if gone else ""))
     try:
-        return post_pass(root, picked[0].get("question") or "")
+        return post_pass(root, picked[0].get("question") or "",
+                         POST_CLOSE_LABEL if POST_CLOSE_LABEL in labels else POST_LABEL)
     except Refused as e:
         return "devproc: no post pass recorded: %s. A post asks as before." % e
     except OSError as e:

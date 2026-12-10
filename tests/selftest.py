@@ -1274,6 +1274,132 @@ def privacy_cases(tmp, remote, me):
             ("no commit made yet asks", bash("git push origin item-9-x", cd_), A, "explicit go")):
         cases.append(("hook: commit+push click: " + label, ev, want, must))
 
+    # item 49: the commit+push click names the tag (made on the new commit, pushed with the branch) and the release
+    # notes' sha256 (one `gh release create <tag> --verify-tag --notes-file <file>`): one click for a release
+    notes_body = "Release notes for v9.9.9.\n"
+
+    def cpt_clicked(notes=False, tag=True, before=None, body=None):
+        body = body or notes_body
+        d = mandate_repo(mandate=None)
+        own_origin = d + ".origin.git"  # its own remote: the tag v9.9.9 of one case is not another's
+        sh("git", "init", "-q", "--bare", own_origin)
+        sh("git", "remote", "set-url", "origin", own_origin, cwd=d)
+        if before:
+            sh("git", *before, cwd=d)  # git's state at the click
+        write(os.path.join(d, "notes.md"), body)
+        write(os.path.join(d, "new.txt"), "new\n")
+        sh("git", "add", "new.txt", cwd=d)
+        tree = subprocess.run(["git", "write-tree"], cwd=d, capture_output=True, text=True, env=ENV).stdout.strip()
+        line = "devproc commit+push: origin item-9-x tree=%s parent=%s%s%s" % (
+            tree, rev(d, "item-9-x"), " tag=v9.9.9" if tag else "",
+            " notes=" + hashlib.sha256(body.encode()).hexdigest() if notes else "")
+        q = {"question": "Commit, tag, push and release?\n" + line, "header": "Push",
+             "options": [{"label": "Push (devproc)", "description": "x"}, {"label": "Not yet", "description": "y"}]}
+        ev = {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": d,
+              "tool_input": {"questions": [q]}, "tool_response": {"questions": [q], "answers": {q["question"]: "Push (devproc)"}}}
+        r = subprocess.run([sys.executable, "-I", hook_py, "--hook"], input=json.dumps(ev), capture_output=True,
+                           text=True, env=ENV, cwd=d)
+        assert os.path.isfile(pdp(d, "PUSHPASS")), r.stdout + r.stderr
+        assert os.path.isfile(pdp(d, "RELEASEPASS")) == notes, r.stdout + r.stderr
+        sh("git", "commit", "-q", "-m", "new (item 9)", cwd=d)
+        return d
+
+    def tagged(d, *extra, push=True):
+        sh("git", "tag", *(extra or ("-a", "-m", "v9.9.9", "v9.9.9")), cwd=d)
+        if push:  # as the clicked push did: the release reads the remote's tag
+            sh("git", "push", "-q", "origin", "refs/tags/" + (extra[-1] if extra and extra[-1] != "HEAD~1" else "v9.9.9"),
+               cwd=d)
+        return d
+
+    def edit_pass(d, **kw):
+        with open(pdp(d, "RELEASEPASS")) as f:
+            write(pdp(d, "RELEASEPASS"), json.dumps(dict(json.load(f), **kw)))
+        return d
+    ta = tagged(cpt_clicked())
+    tb = tagged(cpt_clicked(), "v9.9.9")  # lightweight
+    tc = tagged(cpt_clicked(), "-a", "-m", "v9.9.9", "v9.9.9", "HEAD~1")  # on the parent, not the new commit
+    td = tagged(cpt_clicked())
+    te = tagged(tagged(cpt_clicked()), "-a", "-m", "v9.9.8", "v9.9.8")  # the clicked tag, and another one
+    tx = tagged(cpt_clicked(tag=False))  # a click without a tag: a tag in the push is one ref too many
+    rel = "gh release create v9.9.9 --verify-tag --notes-file notes.md"
+    ra = tagged(cpt_clicked(notes=True))
+    rb = tagged(cpt_clicked(notes=True))
+    write(os.path.join(rb, "notes.md"), notes_body + "One more line.\n")  # the notes changed after the click
+    rc_ = tagged(cpt_clicked(notes=True), "v9.9.9")  # lightweight
+    rd = tagged(tagged(cpt_clicked(notes=True)), "-a", "-m", "v9.9.8", "v9.9.8")  # and another tag, pushed too
+    rf = tagged(cpt_clicked())  # a click without notes
+    rg = tagged(cpt_clicked(notes=True))
+    sh("git", "config", "core.sshCommand", "ssh -v", cwd=rg)  # git's config changed after the click
+    rh = cpt_clicked(notes=True)
+    sh("git", "commit", "-q", "--allow-empty", "-m", "again (item 9)", cwd=rh)
+    tagged(rh)  # the tag on a second commit, not the clicked one
+    ri = edit_pass(tagged(cpt_clicked(notes=True)), expires=1)  # expired
+    # review round 1: S-1 (one line only), S3 (gh's repo surely the pushed remote, with this tag), S4 (no symlink)
+    rn, rq = tagged(cpt_clicked(notes=True)), tagged(cpt_clicked(notes=True))
+    rk = tagged(cpt_clicked(notes=True), push=False)  # the tag not on the remote
+    rl = tagged(cpt_clicked(notes=True))
+    sh("git", "tag", "-f", "-a", "-m", "another v9.9.9", "v9.9.9", cwd=rl)  # the remote has another tag object
+    ru = tagged(cpt_clicked(notes=True, before=("remote", "add", "upstream", tmp + "/elsewhere.git")))
+    rv = tagged(cpt_clicked(notes=True, before=("config", "remote.origin.gh-resolved", "base")))
+    rw = tagged(cpt_clicked(notes=True))
+    rs = tagged(cpt_clicked(notes=True))
+    os.rename(os.path.join(rs, "notes.md"), os.path.join(rs, "real.md"))
+    os.symlink("real.md", os.path.join(rs, "notes.md"))  # the same bytes, through a symlink
+    rsub = tagged(cpt_clicked(notes=True))
+    os.makedirs(os.path.join(rsub, "sub"))
+    rln = tagged(cpt_clicked(notes=True))
+    os.rename(pdp(rln, "RELEASEPASS"), pdp(rln, "release.json"))
+    os.symlink("release.json", pdp(rln, "RELEASEPASS"))
+    rr = edit_pass(tagged(cpt_clicked(notes=True)), repo=tmp + "/elsewhere.git")
+    # review round 2: a nested ref ls-remote also matches; stdin as the notes file; a file the scan reads only in part
+    rnest = tagged(cpt_clicked(notes=True), push=False)
+    sh("git", "push", "-q", "origin", "refs/tags/v9.9.9:refs/tags/a/refs/tags/v9.9.9", cwd=rnest)
+    rdash = tagged(cpt_clicked(notes=True))
+    shutil.copyfile(os.path.join(rdash, "notes.md"), os.path.join(rdash, "-"))  # the clicked bytes, named "-"
+    rdash2 = tagged(cpt_clicked(notes=True))  # review round 3: a name gh may read as an option, scanned as a file
+    shutil.copyfile(os.path.join(rdash2, "notes.md"), os.path.join(rdash2, "-notes.md"))
+    rbig = tagged(cpt_clicked(notes=True, body=notes_body + "x" * (2 * 1024 * 1024) + "\n"))  # clicked, over 2 MiB
+    for label, ev, want, must in (
+            ("an expired release pass asks", bash(rel, ri), A, "explicit go"),
+            ("the commit and its tag, pushed together: allow", bash("git push origin item-9-x v9.9.9", ta), "allow",
+             "Push click"),
+            ("a lightweight tag asks", bash("git push origin item-9-x v9.9.9", tb), A, "explicit go"),
+            ("a tag on the parent asks", bash("git push origin item-9-x v9.9.9", tc), A, "explicit go"),
+            ("the branch alone, without the clicked tag, asks", bash("git push origin item-9-x", td), A, "explicit go"),
+            ("another tag name asks", bash("git push origin item-9-x v9.9.8", te), A, "explicit go"),
+            ("a tag the click did not name asks", bash("git push origin item-9-x v9.9.9", tx), A, "explicit go"),
+            ("the clicked release: allow", bash(rel, ra), "allow", "GitHub release approved"),
+            ("the same release again asks (one use)", bash(rel, ra), A, "explicit go"),
+            ("notes changed after the click: the release asks", bash(rel, rb), A, "explicit go"),
+            ("a lightweight tag: the release asks", bash(rel, rc_), A, "explicit go"),
+            ("a release with a title added asks", bash(rel + " --title v9.9.9", rd), A, "explicit go"),
+            ("another tag's release asks", bash(rel.replace("v9.9.9", "v9.9.8"), rd), A, "explicit go"),
+            ("a click without notes: the release asks", bash(rel, rf), A, "explicit go"),
+            ("git config changed after the click: the release asks", bash(rel, rg), A, "explicit go"),
+            ("a tag on another commit: the release asks", bash(rel, rh), A, "explicit go"),
+            ("S-1: the release split over two lines asks", bash(rel.replace(" --verify-tag", "\n--verify-tag"), rn), A,
+             "explicit go"),
+            ("S-1: a quoted notes file asks", bash(rel.replace("notes.md", "'notes.md'"), rq), A, "explicit go"),
+            ("the tag not on the remote asks", bash(rel, rk), A, "explicit go"),
+            ("another tag object on the remote asks", bash(rel, rl), A, "explicit go"),
+            ("a second remote (gh may pick it) asks", bash(rel, ru), A, "explicit go"),
+            ("gh's own repo choice in git's config asks", bash(rel, rv), A, "explicit go"),
+            ("GH_REPO set asks", dict(bash(rel, rw), _env=dict(ENV, GH_REPO="someone/else")), A, "explicit go"),
+            ("a symlinked notes file asks", bash(rel, rs), A, "explicit go"),
+            ("run from a subfolder asks", bash(rel.replace("notes.md", "../notes.md"), os.path.join(rsub, "sub")), A,
+             "explicit go"),
+            ("a symlinked release pass asks", bash(rel, rln), A, "explicit go"),
+            ("a pass for another repo asks", bash(rel, rr), A, "explicit go"),
+            ("only a nested ref on the remote with this tag asks", bash(rel, rnest), A, "explicit go"),
+            ("the notes file - (gh reads stdin) asks", bash(rel.replace("notes.md", "-"), rdash), A, None),
+            ("a notes file named -notes.md asks", bash(rel.replace("notes.md", "-notes.md"), rdash2), A, "explicit go"),
+            ("a notes file over 2 MiB asks", bash(rel, rbig), A, "explicit go"),
+            ("Write RELEASEPASS: deny", {"hook_event_name": "PreToolUse", "tool_name": "Write", "cwd": rd, "tool_input": {
+                "file_path": pdp(rd, "RELEASEPASS"), "content": "{}"}}, D, "only the owner"),
+            ("echo into RELEASEPASS: deny", bash("echo '{}' > .claude/devproc/RELEASEPASS", rd), D, "only the owner"),
+            ("rm RELEASEPASS: deny", bash("rm .claude/devproc/RELEASEPASS", rd), D, "only the owner")):
+        cases.append(("hook: commit+tag+push+release click: " + label, ev, want, must))
+
     # item 35: the owner's Post click. The pass is written by the real hook from a click event; the guard under test
     # must let exactly that one tracker post through, once (tracker.py next to the guard, as in the plugin)
     tracker_py = os.path.join(os.path.dirname(os.path.abspath(GUARD)), "tracker.py")
@@ -1328,7 +1454,7 @@ def privacy_cases(tmp, remote, me):
     os.makedirs(os.path.join(qs, "sub"))
     qn = mandate_repo(mandate=None)
     write(os.path.join(qn, "close.md"), "Closed at abc123.\n")
-    qp1, qp2, qp3, qp4, qp5, qw = posted(), posted(), posted(), posted(), posted(), posted()
+    qp1, qp2, qp3, qp4, qp5, qw, qnl = posted(), posted(), posted(), posted(), posted(), posted(), posted()
     shutil.copyfile(os.path.join(qp4, "close.md"), os.path.join(qp4, "`id`"))  # same content, a name bash expands
     shutil.copyfile(os.path.join(qp5, "close.md"), os.path.join(qp5, "$(touch PWNED)"))
     for label, ev, want, must in (
@@ -1357,6 +1483,9 @@ def privacy_cases(tmp, remote, me):
              "publishes to the tracker"),
             ("a backtick file name asks", bash(post_cmd(qp4, f="`id`"), qp4), A, "publishes to the tracker"),
             ("a $( ) file name asks", bash(post_cmd(qp5, f="\"$(touch PWNED)\""), qp5), A, "publishes to the tracker"),
+            # item 49, security finding S-1: the shell ends a command at a newline, so the post without --sha256 ran
+            ("S-1: the post split over two lines asks", bash(post_cmd(qnl).replace(" --sha256", "\n--sha256"), qnl), A,
+             "publishes to the tracker"),
             ("Write POSTPASS: deny", {"hook_event_name": "PreToolUse", "tool_name": "Write", "cwd": qn, "tool_input": {
                 "file_path": pdp(qn, "POSTPASS"), "content": "{}"}}, D, "only the owner"),
             ("echo into POSTPASS: deny", bash("echo '{}' > .claude/devproc/POSTPASS", qn), D, "only the owner"),

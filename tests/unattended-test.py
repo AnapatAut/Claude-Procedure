@@ -95,8 +95,8 @@ MUTANTS = [
     ("two Push questions accepted", "    if len(pushes) != 1 or len(picked) != 1:", "    if not picked:"),
     ("push sha not checked", '        if git(cwd, "rev-parse", "--verify", "-q", full) != sha:', "        if False:"),
     ("push ambiguous name accepted", "    return found[0] if len(found) == 1 else None", "    return found[0] if found else None"),
-    ("another Push answer keeps the pass", "        gone = remove(root, PUSHPASS)\n    except OSError as e:",
-     "        gone = False\n    except OSError as e:"),
+    ("another Push answer keeps the pass", "        gone = remove(root, PUSHPASS)\n        gone = remove(root, RELEASEPASS)",
+     "        gone = False\n        gone = remove(root, RELEASEPASS)"),
     ("push steering settings not checked", '    if found:\n        raise Refused("git settings change',
      '    if False:\n        raise Refused("git settings change'),
     ("submodule.recurse not checked", r'|push\.(followtags|recursesubmodules|pushoption)|submodule\.recurse)$"',
@@ -205,7 +205,7 @@ MUTANTS = [
      "            try:\n                note = set_mode(root, picked[0], cwd, \"the owner's choice prompt\")"),
     # item 35: the Post click pass
     ("post header not checked", 'if isinstance(q, dict) and q.get("header") == POST_HEADER]', "if isinstance(q, dict)]"),
-    ("post label not checked", 're.sub(r"\\s*\\(Recommended\\)\\s*$", "", a.strip()) == POST_LABEL]', "a]"),
+    ("post label not checked", "zip(posts, labels) if lab in (POST_LABEL, POST_CLOSE_LABEL)]", "zip(posts, labels) if lab]"),
     ("two Post questions accepted", "    if len(posts) != 1 or len(picked) != 1:", "    if not picked:"),
     ("another Post answer keeps the pass", "        gone = remove(root, POSTPASS)", "        gone = False"),
     ("post pass without an open task", "    task = open_task(root)\n    lines = POST_LINE", '    task = "t"\n    lines = POST_LINE'),
@@ -280,6 +280,27 @@ MUTANTS = [
     ("stop: a closed task noted", "        task = open_task(root)\n    except (Refused, OSError, ValueError,",
      "        task = open(os.path.join(root, \".claude\", \"devproc\", \"CURRENT\")).read().strip()\n"
      "    except (Refused, OSError, ValueError,"),
+    # item 49: the tag and the notes in the commit+push click; the one-question close
+    ("49: tag not recorded", '            nxt["tag"] = "refs/tags/" + tag\n', ""),
+    ("49: an existing tag accepted", '            if (git(cwd, "rev-parse", "--verify", "-q", "refs/tags/" + tag) is not None',
+     "            if (False"),
+    ("49: tag name not checked",
+     '            if tag.endswith(".lock") or ".." in tag or git(cwd, "check-ref-format", "refs/tags/" + tag) is None:',
+     "            if False:"),
+    ("49: tag not in the push", "([nexts[0][1]] + ([tag] if tag else []) if nexts else [])",
+     "([nexts[0][1]] if nexts else [])"),
+    ("49: release pass not written", "    if notes:  # item 49 (D-01)", "    if False:  # item 49 (D-01)"),
+    ("49: release pass for any notes", '"tag": tag, "notes": notes,', '"tag": tag, "notes": None,'),
+    ("49: release pass kept when the push pass write fails", "            remove(root, RELEASEPASS)  # no release pass",
+     "            pass  # no release pass"),
+    ("49: release pass without the remote", '"remote": remote, "tag": tag,', '"tag": tag,'),
+    ("49: release tag form not checked", '            if not re.fullmatch(r"v[0-9][A-Za-z0-9._-]*", tag):', "            if False:"),
+    ("49: a branch of the tag's name accepted",
+     '                    or git(cwd, "rev-parse", "--verify", "-q", "refs/heads/" + tag) is not None):', "                    ):"),
+    ("49: release pass kept on a new answer", "        gone = remove(root, RELEASEPASS) or gone", "        pass"),
+    ("49: the close label not read", "lab in (POST_LABEL, POST_CLOSE_LABEL)", "lab == POST_LABEL"),
+    ("49: the word to close given for Post alone", "POST_CLOSE_LABEL if POST_CLOSE_LABEL in labels else POST_LABEL",
+     "POST_CLOSE_LABEL"),
     # review round 1 of item 40
     ("stop: a line across read chunks split", "        parts = (f.read(step) + rest).split(b\"\\n\")\n",
      "        parts = f.read(step).split(b\"\\n\")\n"),
@@ -1403,6 +1424,81 @@ def cases(script):
         rc, out = run(script, ["--hook"], d, push_ev(d, both))
         check("35 commit+push and push lines together -> no pass", rc == 0 and mandate(d, "PUSHPASS") is None
               and "exactly one line" in out, out)
+        # item 49: the line names a tag (pushed with the branch) and the notes' sha256 (one GitHub release)
+        d = started(root, "cp6")
+        tree = staged(d)
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s tag=v9.9.9"
+                                                     % (br, tree, rev(d, br))))
+        p = mandate(d, "PUSHPASS")
+        check("49 commit+push with a tag -> the pass names the tag, the push names both", rc == 0 and p is not None
+              and (p.get("next") or {}).get("tag") == "refs/tags/v9.9.9" and "git push origin %s v9.9.9" % br in out
+              and "git tag -a v9.9.9" in out and mandate(d, "RELEASEPASS") is None, out)
+        check("49 commit+push with a tag -> gate line names the tag", "the tag v9.9.9 on it" in decisions_md(d),
+              decisions_md(d)[-300:])
+        d = started(root, "cp7")
+        tree = staged(d)
+        sh("git", "tag", "v9.9.9", cwd=d)
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s tag=v9.9.9"
+                                                     % (br, tree, rev(d, br))))
+        check("49 a tag that exists already -> no pass", rc == 0 and mandate(d, "PUSHPASS") is None
+              and "exists here already" in out, out)
+        d = started(root, "cp8")
+        tree = staged(d)
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s tag=v1..2"
+                                                     % (br, tree, rev(d, br))))
+        check("49 a tag name git refuses -> no pass", rc == 0 and mandate(d, "PUSHPASS") is None
+              and "not a tag name git takes" in out, out)
+        d = started(root, "cp9")
+        tree = staged(d)
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s tag=v9.9.9 "
+                                                     "notes=%s" % (br, tree, rev(d, br), sha_)))
+        r_ = mandate(d, "RELEASEPASS")
+        check("49 commit+push with tag and notes -> a release pass for that tag, notes, tree and parent", rc == 0
+              and r_ is not None and r_.get("tag") == "v9.9.9" and r_.get("notes") == sha_ and r_.get("tree") == tree
+              and r_.get("parent") == rev(d, br) and r_.get("task") == "2026-12-04-item-9-x" and r_.get("remote") == "origin"
+              and r_.get("expires") == (mandate(d, "PUSHPASS") or {}).get("expires")
+              and "gh release create v9.9.9 --verify-tag --notes-file FILE" in out, out)
+        rc, out = run(script, ["--hook"], d, push_ev(d, "x", picked="Not yet"))
+        check("49 a later Push answer removes the release pass too", rc == 0 and mandate(d, "RELEASEPASS") is None
+              and mandate(d, "PUSHPASS") is None, out)
+        d = started(root, "cp10")
+        tree = staged(d)
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s notes=%s"
+                                                     % (br, tree, rev(d, br), sha_)))
+        check("49 notes without a tag -> no pass (the line is not read)", rc == 0 and mandate(d, "PUSHPASS") is None
+              and mandate(d, "RELEASEPASS") is None, out)
+        for name, tag_, setup, want in (("cp11", "HEAD", None, "not a release tag"),
+                                        ("cp12", "v9.9.9", ("branch", "v9.9.9"), "exists here already")):
+            d = started(root, name)
+            if setup:
+                sh("git", *setup, cwd=d)
+            tree = staged(d)
+            rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s tag=%s "
+                                                         "notes=%s" % (br, tree, rev(d, br), tag_, sha_)))
+            check("49 tag %s%s -> no pass" % (tag_, " (a branch of that name)" if setup else ""), rc == 0
+                  and mandate(d, "PUSHPASS") is None and mandate(d, "RELEASEPASS") is None and want in out, out)
+        # review round 4: the push pass cannot be written (its temp name is a folder): the release pass goes too
+        d = started(root, "cp13")
+        os.makedirs(os.path.join(d, ".claude", "devproc", "PUSHPASS.tmp"))
+        tree = staged(d)
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s tag=v9.9.9 "
+                                                     "notes=%s" % (br, tree, rev(d, br), sha_)))
+        check("49 push pass not written -> no release pass either", rc == 0 and mandate(d, "PUSHPASS") is None
+              and not os.path.exists(os.path.join(d, ".claude", "devproc", "RELEASEPASS"))
+              and "could not be written" in out, out)
+        # item 49: the close asks one question; "Post and close (devproc)" is the post's go and the word to close
+        d = project(root, "po8")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_,
+                                                     picked="Post and close (devproc) (Recommended)"))
+        check("49 Post and close -> the post pass, the note says to mark the task closed after the read-back", rc == 0
+              and (mandate(d, "POSTPASS") or {}).get("id") == "32" and "marks the task closed" in out
+              and "read-back" in out, out)
+        check("49 Post and close -> gate line with the close", 'post: "Post and close (devproc)" for 32' in
+              decisions_md(d) and "marked closed once the post's read-back" in decisions_md(d), decisions_md(d)[-300:])
+        d = project(root, "po9")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_))
+        check("49 Post (devproc) alone -> a post pass, no word to close", rc == 0 and mandate(d, "POSTPASS") is not None
+              and "marks the task closed" not in out and "marked closed" not in decisions_md(d), out)
 
         # item 43 (D-01): the hook writes a gate line, with the clock's time, for every answered question
         iso = r"- \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2} "

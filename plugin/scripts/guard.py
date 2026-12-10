@@ -51,7 +51,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.30"
+VERSION = "0.2.31"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -1600,9 +1600,10 @@ MANDATE_PROGS = ("devproc", "devproc-unattended", "unattended.py")
 MANDATE_AGENT_SUBS = ("status", "pause", "push", "pr", "ship", "gate")
 # the owner's switch files in .claude/devproc/: unattended and autonomous mode, the record of a pause, and the
 # one-time pass for a push the owner clicked (item 25)
-SWITCH_FILES = ("UNATTENDED", "AUTONOMOUS", "PAUSED", "PUSHPASS", "POSTPASS")
-# one-time passes from the owner's click: a push (item 25) or a tracker post (item 35), 10 minutes each
-PASS_FILES = ("PUSHPASS", "POSTPASS")
+SWITCH_FILES = ("UNATTENDED", "AUTONOMOUS", "PAUSED", "PUSHPASS", "POSTPASS", "RELEASEPASS")
+# one-time passes from the owner's click: a push (item 25), a tracker post (item 35) or the GitHub release of a
+# commit+push click (item 49), 10 minutes each
+PASS_FILES = ("PUSHPASS", "POSTPASS", "RELEASEPASS")
 # the only push a pass lets through: git push <remote> <ref> [<ref> ...], no options, nothing else in the command
 PLAIN_PUSH = re.compile(r"git push ([A-Za-z0-9_][A-Za-z0-9._-]*)((?: [A-Za-z0-9_][A-Za-z0-9._/-]*)+)")
 PROG_TEXT = re.compile(r"devproc-unattended|unattended\.py|(?<![\w./-])devproc(?![\w./-])")
@@ -1623,8 +1624,9 @@ OWN_SWITCHES = {name: os.path.realpath(os.path.join(os.path.dirname(os.path.absp
 MANDATE_DENY = ("devproc (modes): only the owner switches autonomous or unattended mode on, by picking it in a "
                 "choice prompt with the header Mode (/devproc:mode). The agent may read the state (devproc status), "
                 "switch the task down to step-gated (devproc pause \"<reason>\"), write a gate line (devproc gate "
-                "\"<text>\"), and use `devproc ship`, `push` and `pr`, but not write, move or remove .claude/devproc/UNATTENDED, AUTONOMOUS, PAUSED, PUSHPASS "
-                "or POSTPASS (the owner's push and post passes), or run any other subcommand or the hook.")
+                "\"<text>\"), and use `devproc ship`, `push` and `pr`, but not write, move or remove .claude/devproc/UNATTENDED, AUTONOMOUS, PAUSED, PUSHPASS, "
+                "POSTPASS or RELEASEPASS (the owner's push, post and release passes), or run any other subcommand "
+                "or the hook.")
 
 
 def mandate_stale(dp, name="UNATTENDED"):
@@ -1652,8 +1654,8 @@ def mandate_stale(dp, name="UNATTENDED"):
 
 
 def burn_stale_mandate(dp):
-    """Delete a stale switch file (UNATTENDED, AUTONOMOUS, PAUSED, an expired PUSHPASS), so a task that is closed
-    or parked and later set back to open does not get it back: the owner switches the mode on again."""
+    """Delete a stale switch file (UNATTENDED, AUTONOMOUS, PAUSED, an expired PUSHPASS, POSTPASS or RELEASEPASS),
+    so a task that is closed or parked and later set back to open does not get it back: the owner switches the mode on again."""
     for name in SWITCH_FILES:
         if mandate_stale(dp, name):
             try:
@@ -1719,11 +1721,15 @@ def push_pass_allow(cmd, cwd):
     nxt = p.get("next")
     if nxt:  # commit + push (item 35): one new commit with the clicked tree, its only parent the clicked commit
         names = m.group(2).split()
-        if len(names) != 1 or pass_full_ref(cwd, names[0]) != nxt.get("ref"):
+        tag = nxt.get("tag")  # item 49: and the tag named in the click, an annotated tag on that commit
+        if len(names) != (2 if tag else 1) or pass_full_ref(cwd, names[0]) != nxt.get("ref"):
             return None
         sha = pass_git(cwd, "rev-parse", "--verify", "-q", nxt["ref"])
         if (not sha or pass_git(cwd, "rev-parse", "--verify", "-q", sha + "^{tree}") != nxt.get("tree")
                 or (pass_git(cwd, "rev-list", "--parents", "-n", "1", sha) or "").split() != [sha, nxt.get("parent")]):
+            return None
+        if tag and (pass_full_ref(cwd, names[-1]) != tag or pass_git(cwd, "cat-file", "-t", tag) != "tag"
+                    or pass_git(cwd, "rev-parse", "--verify", "-q", tag + "^{commit}") != sha):
             return None
     for name in ([] if nxt else m.group(2).split()):
         full = pass_full_ref(cwd, name)
@@ -1744,7 +1750,10 @@ def push_pass_allow(cmd, cwd):
             % p.get("at"))
 
 
-POST_WORD = re.compile(r"[A-Za-z0-9_./-]+")
+# item 49, security finding S-1: a pass compares words, and the tokenizer reads a newline as a space while the shell
+# ends a command there; so the command a pass lets through is one line of plain words (no `$`, backticks, quotes,
+# globs) and single spaces, nothing else (it replaces the word-by-word check of review round 1 of item 35)
+PASS_LINE = re.compile(r"[A-Za-z0-9_./-]+(?: [A-Za-z0-9_./-]+)*")
 
 
 def sha256_file(path):
@@ -1762,8 +1771,10 @@ def post_pass_allow(cmd, cwd):
     unchanged since the click. The pass is deleted first. Else None: the post asks as before."""
     # review round 1 (S-1): only plain words (no `$`, backticks, globs, spaces: what the guard checks is what the
     # shell runs; a chain, pipe or redirect adds words the count below refuses), and python3 exactly, with -I
+    if not PASS_LINE.fullmatch(cmd.strip()):  # S-1: one line, plain words (a newline ends the shell's command)
+        return None
     toks = tokenize(cmd.strip())
-    if not toks or any(not POST_WORD.fullmatch(t) for t in toks) or toks[:2] != ["python3", "-I"]:
+    if not toks or toks[:2] != ["python3", "-I"]:
         return None
     toks = toks[:1] + toks[2:]
     if len(toks) != 7 or toks[2] != "post" or toks[5] != "--sha256" or not re.fullmatch(r"[0-9a-f]{64}", toks[6]):
@@ -1790,6 +1801,74 @@ def post_pass_allow(cmd, cwd):
         return None
     return ("devproc: tracker post approved by the owner's Post click at %s (a one-time pass, now used; tracker.py "
             "scans the text and checks the file's sha256)." % p.get("at"))
+
+
+def release_pass_allow(cmd, cwd):
+    """The allow reason when the owner's one-time release pass (.claude/devproc/RELEASEPASS, written by a commit+push
+    click that named the tag and the notes, item 49) is for exactly this release: `gh release create <tag>
+    --verify-tag --notes-file <file>` alone, in plain words, run from the project's root; the tag an annotated tag on
+    a commit with the clicked tree and parent, and the same tag object on the pushed remote, the repo's only remote
+    (gh picks the repo itself: review round 1, S3); no GH_REPO or GH_HOST; the file a regular file (no symlink) with
+    the clicked sha256; git's config unchanged since the click. The pass is deleted first. Else None: the release
+    asks as before. gh reads the notes file after this check: a change in that moment is not seen."""
+    if not PASS_LINE.fullmatch(cmd.strip()):  # S-1: one line, plain words (a newline ends the shell's command)
+        return None
+    toks = tokenize(cmd.strip())
+    if (not toks or len(toks) != 7
+            or toks[:3] != ["gh", "release", "create"] or toks[4:6] != ["--verify-tag", "--notes-file"]):
+        return None
+    if os.environ.get("GH_REPO") or os.environ.get("GH_HOST"):  # gh would publish to another repo or host
+        return None
+    if toks[6] in STDIN_PATHS or toks[6].startswith("-"):  # gh reads stdin for "-", not the file checked here
+        return None
+    notes = os.path.join(cwd, toks[6])
+    try:
+        st = os.lstat(notes)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):  # a symlink or a FIFO could give the checks other bytes than gh reads
+        return None
+    dp = devproc_dir_up(cwd)
+    own = os.path.realpath(os.path.join(cwd, ".claude", "devproc"))  # gh reads the repo of the folder it runs in
+    if not dp or os.path.realpath(dp) != own:
+        return None
+    path = os.path.join(dp, "RELEASEPASS")
+    # burn_stale_mandate deleted an expired pass or another task's when this call started; a symlink is refused
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        p = json.load(f)
+    # the privacy scan reads the first 2 MiB of a file (read_file): a larger file was not scanned whole
+    if (not isinstance(p, dict) or p.get("tag") != toks[3] or st.st_size > 2 * 1024 * 1024
+            or sha256_file(notes) != p.get("notes")):
+        return None
+    ref = "refs/tags/" + toks[3]
+    sha = pass_git(cwd, "rev-parse", "--verify", "-q", ref + "^{commit}")
+    common = pass_git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if (pass_fingerprint(cwd) != p.get("fingerprint") or not common or os.path.realpath(common) != p.get("repo")
+            or not sha or pass_git(cwd, "cat-file", "-t", ref) != "tag"
+            or pass_git(cwd, "rev-parse", "--verify", "-q", sha + "^{tree}") != p.get("tree")
+            or (pass_git(cwd, "rev-list", "--parents", "-n", "1", sha) or "").split() != [sha, p.get("parent")]):
+        return None
+    remote = p.get("remote")
+    if (not remote or (pass_git(cwd, "remote") or "").split() != [remote]
+            or pass_git(cwd, "config", "--get-regexp", r"^remote\..*\.gh-resolved$") is not None):
+        return None  # gh's repo is not surely the pushed remote
+    # last, once git's config is as clicked (review round 2): the remote's tag is this tag object. ls-remote matches
+    # a pattern at the end of a name (refs/tags/a/refs/tags/v1 too): only the line naming exactly this ref counts
+    env = dict({k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, GIT_TERMINAL_PROMPT="0")
+    r = subprocess.run(["git", "-C", cwd, "ls-remote", "--tags", remote, ref], capture_output=True, text=True,
+                       timeout=GIT_TIMEOUT, env=env, stdin=subprocess.DEVNULL, start_new_session=True)  # no tty prompt
+    lines = r.stdout.splitlines() if r.returncode == 0 else []
+    found = [ln.split("\t")[0] for ln in lines if ln.split("\t")[-1] == ref]
+    if found != [pass_git(cwd, "rev-parse", ref)]:
+        return None
+    try:
+        os.remove(path)  # once (release): a pass that cannot be removed lets nothing through
+    except OSError:
+        return None
+    return ("devproc: GitHub release approved by the owner's Push click at %s (a one-time pass, now used; the notes "
+            "file is the clicked one, the privacy scan ran clean)." % p.get("at"))
 
 
 def devproc_dir_up(cwd):
@@ -2160,8 +2239,8 @@ def mandate_cmd(cmd, cwd):
 
 
 # review round 1 of item 35 (S-1): spellings that name a protected file without writing its name plainly
-SWITCH_NAME_RX = re.compile(r"(?:^|/)(?:UNATTENDED|AUTONOMOUS|PAUSED|PUSHPASS|POSTPASS)[^/\s]*$")
-SWITCH_CODE_RX = re.compile(r"devproc/(?:UNATTENDED|AUTONOMOUS|PAUSED|PUSHPASS|POSTPASS)")
+SWITCH_NAME_RX = re.compile(r"(?:^|/)(?:UNATTENDED|AUTONOMOUS|PAUSED|PUSHPASS|POSTPASS|RELEASEPASS)[^/\s]*$")
+SWITCH_CODE_RX = re.compile(r"devproc/(?:UNATTENDED|AUTONOMOUS|PAUSED|PUSHPASS|POSTPASS|RELEASEPASS)")
 CURRENT_NAME_RX = re.compile(r"(?:^|/)CURRENT[)`]*$")
 CURRENT_CODE_RX = re.compile(r"devproc/CURRENT")
 # commands that print a path they are given: inside a substitution their output becomes another command's argument
@@ -2255,7 +2334,7 @@ def mandate_write(tool, tin, cwd):
             if seg is None or switch_sub(seg, k) not in MANDATE_AGENT_SUBS:
                 return MANDATE_DENY
         # quotes can split a word (dev""proc) and a glob can stand for the folder (.claude/*/PUSHPASS)
-        near = (mentions(cmd, "devproc", "UNATTENDED", "AUTONOMOUS", "PAUSED", "PUSHPASS", "POSTPASS")
+        near = (mentions(cmd, "devproc", "UNATTENDED", "AUTONOMOUS", "PAUSED", "PUSHPASS", "POSTPASS", "RELEASEPASS")
                 or (os.sep + os.path.join(".claude", "devproc")) in os.path.realpath(cwd))
         if near:
             hits = protected_hits(cmd, cwd, SWITCH_NAME_RX, SWITCH_CODE_RX)
@@ -2658,6 +2737,17 @@ def decide(event):
                      + ". Shared databases are read-only by default; a write needs a written, "
                      "scoped approval with a pre-image and a verify step.")
     parts += pask
+    # the owner's commit+push click that named the tag and the notes (item 49, D-01): exactly the clicked GitHub
+    # release, alone, its privacy scan clean, nothing else asking
+    if (not pushes and not ask and not db and len(pask) == 1
+            and pask[0].startswith("devproc (P17): `gh release create` publishes")
+            and "Privacy scan of its text: clean" in pask[0]):
+        try:
+            allowed = release_pass_allow(cmd, cwd)
+        except Exception:  # a pass or file that cannot be read lets nothing through
+            allowed = None
+        if allowed:
+            return ("allow", allowed)
     if TRACKER_POST.search(cmd) and not parts:  # the owner's Post click (item 35): exactly the clicked post, alone
         try:
             allowed = post_pass_allow(cmd, cwd)

@@ -95,7 +95,7 @@ def check(guide, skills, subs, prompts):
 # are clean for it. The reading lives in one place (skill decision); start, mode, the rule and the guide point to it.
 MODE_FILES = {"decision": "skills/decision/SKILL.md", "start": "skills/start/SKILL.md", "mode": "skills/mode/SKILL.md",
               "rule": "templates/rules/10-modes.md", "guide": "skills/usage/SKILL.md",
-              "verify": "skills/verify/SKILL.md", "rule30": "templates/rules/30-work.md"}
+              "verify": "skills/verify/SKILL.md", "rule30": "templates/rules/30-work.md", "close": "skills/close/SKILL.md"}
 # A key "decision/<anchor>" means the one line of skill decision that holds <anchor>: each safety condition must
 # sit in its own bullet, so moving it to another bullet or gutting the bullet is caught.
 AUTO = "decision/Autonomous is clean when"
@@ -168,6 +168,15 @@ MODE_MUST = [
     ("decision", 'the options "Done, go on (Recommended)"', "decision: the wait prompt"),
     ("rule", "never a request in prose", "the rule: a wait is a prompt"),
     ("rule", "A Stop hook notes, once per turn", "the rule names the Stop hook"),
+    # item 49: a release in one Push click; the close's post and "mark closed" in one question
+    ("decision", "add `tag=v<X>` to the line, and `notes=<sha256sum of the notes file, now>`", "decision: the release click"),
+    ("decision", "`gh release create v<X> --verify-tag --notes-file <file>`", "decision: the release command"),
+    ("decision", "`Post and close (devproc)` (Recommended: post, then mark the task closed", "decision: post and close"),
+    ("close", "ask one Post question with the options `Post and close (devproc)` (Recommended)", "close: one question"),
+    ("close", "set the Status line only after the post ran and its read-back showed the text", "close: after the read-back"),
+    ("rule", "a release is one Push click (commit, tag, push and the GitHub release)", "the rule: a release in one click"),
+    ("guide", "add `tag=v<X> notes=<sha256 of the notes file>` to the line", "the guide: the release click"),
+    ("guide", "`Post and close (devproc)` (post, then mark the task closed", "the guide: post and close"),
 ]
 # item 44: the default Range the skills name is the one the hook writes (unattended.py's DEFAULT_RANGE)
 DEFAULT_IN = ("start", "decision", "mode", "guide")
