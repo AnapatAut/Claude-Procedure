@@ -1179,8 +1179,20 @@ STOP_READ_LIMIT = 16 * 1024 * 1024  # the transcript is read backwards from its 
 STOP_NOTE = ("devproc (rule 10-modes.md, Stop hook): this turn in task %s (%s mode) ends without a choice prompt. "
              "If it waits on the owner (a ruling, a go for the next step, an action the owner does outside the "
              "session), ask that now with AskUserQuestion, the Recommended option first (skill /devproc:decision; "
-             "for an outside action: \"Done, go on (Recommended)\" / \"Not yet\"). If nothing waits on the owner, "
-             "end the turn: this note comes once per turn.")
+             "for an outside action: \"Done, go on (Recommended)\" / \"Not yet\"). A command the owner types here "
+             "(a slash command such as `/reload-plugins`) is no choice prompt: name it in plain text, in backticks. "
+             "If nothing waits on the owner, end the turn: this note comes once per turn.")
+# item 50 (D-01): a turn whose last text names a slash command in backticks tells the owner what to type next (plain
+# text, not a choice prompt, which would block the input box): no note, so the agent does not repeat the steps.
+# D-02: the devproc skills the agent runs itself are named that way too ("skill `/devproc:decision`"): not the owner's
+OWNER_COMMAND_RX = re.compile(r"`/([A-Za-z][A-Za-z0-9_.:-]*)(?: [^`\n]*)?`")
+AGENT_SKILLS = frozenset("devproc:" + s for s in ("verify", "decision", "present", "baseline", "mistake", "usage",
+                                                  "start"))
+
+
+def owner_command(text):
+    """True when the text names, in backticks, a slash command that is not a devproc skill the agent runs."""
+    return isinstance(text, str) and any(m.group(1) not in AGENT_SKILLS for m in OWNER_COMMAND_RX.finditer(text))
 
 
 def lines_from_end(f, limit, seen):
@@ -1258,6 +1270,8 @@ def stop_check(raw):
     if not isinstance(ev, dict) or ev.get("hook_event_name") != "Stop" or ev.get("stop_hook_active") is not False:
         return 0
     if ev.get("background_tasks"):
+        return 0
+    if owner_command(ev.get("last_assistant_message")):
         return 0
     try:
         root = devproc_root(ev.get("cwd") or os.getcwd())

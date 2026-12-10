@@ -168,6 +168,14 @@ MODE_MUST = [
     ("decision", 'the options "Done, go on (Recommended)"', "decision: the wait prompt"),
     ("rule", "never a request in prose", "the rule: a wait is a prompt"),
     ("rule", "A Stop hook notes, once per turn", "the rule names the Stop hook"),
+    # item 50: a command the owner types in the session is plain text, not a choice prompt
+    ("decision", "A **command the owner types in this session**", "decision: an owner-typed command"),
+    ("decision", "End the turn with the steps in plain text, each command in backticks, said once", "decision: plain text, once"),
+    ("rule", "A command the owner types in this session", "the rule: an owner-typed command"),
+    ("rule", "unless its last text names a slash command in backticks", "the rule: the Stop hook's exception"),
+    ("rule", "that is not a devproc skill the agent runs", "the rule: agent skills do not count"),
+    ("decision", "a devproc skill the agent runs itself (verify, decision, present, baseline, mistake, usage, start) does not count", "decision: agent skills do not count"),
+    ("guide", "in plain text at the end of the turn, in backticks, said once, never as a choice prompt", "the guide: an owner-only command"),
     # item 49: a release in one Push click; the close's post and "mark closed" in one question
     ("decision", "add `tag=v<X>` to the line, and `notes=<sha256sum of the notes file, now>`", "decision: the release click"),
     ("decision", "`gh release create v<X> --verify-tag --notes-file <file>`", "decision: the release command"),

@@ -255,6 +255,24 @@ MUTANTS = [
     ("end: merge skipped", "            rc = merge_main(cwd, m, end, dry)\n", "            rc = 0\n"),
     ("end: release skipped", "            rc = release(cwd, m, end, o, dry)\n", "            rc = 0\n"),
     ("end: checks after the push", "    try:\n        end = check_end(", "    rc = push(root, cwd, dry)\n    try:\n        end = check_end("),
+    # item 50: an owner-typed command in the turn's last text
+    ("50: a slash command in the last text not read", '    if owner_command(ev.get("last_assistant_message")):\n        return 0\n', ""),
+    ("50: a file path read as a command", 'OWNER_COMMAND_RX = re.compile(r"`/([A-Za-z][A-Za-z0-9_.:-]*)(?: [^`\\n]*)?`")',
+     'OWNER_COMMAND_RX = re.compile(r"`/([^`]*)`")'),
+    ("50: a slash command without backticks read", 'OWNER_COMMAND_RX = re.compile(r"`/([A-Za-z][A-Za-z0-9_.:-]*)(?: [^`\\n]*)?`")',
+     'OWNER_COMMAND_RX = re.compile(r"/([A-Za-z][A-Za-z0-9_.:-]*)")'),
+    ("50: arguments after the command not read", 'OWNER_COMMAND_RX = re.compile(r"`/([A-Za-z][A-Za-z0-9_.:-]*)(?: [^`\\n]*)?`")',
+     'OWNER_COMMAND_RX = re.compile(r"`/([A-Za-z][A-Za-z0-9_.:-]*)`")'),
+    ("50: a last message that is not text read", "    return isinstance(text, str) and any(",
+     "    text = str(text)\n    return any("),
+    ("50: agent skills read as owner commands (D-02)", "any(m.group(1) not in AGENT_SKILLS for m in",
+     "any(m.group(1) for m in"),
+    ("50: verify missing from the agent skills", '("verify", "decision", "present",', '("decision", "present",'),
+    ("50: start missing from the agent skills", '"usage",\n                                                  "start"))',
+     '"usage"))'),
+    ("50: an agent skill in the text hides an owner command", "any(m.group(1) not in AGENT_SKILLS for m in",
+     "OWNER_COMMAND_RX.search(text) is not None and all(m.group(1) not in AGENT_SKILLS for m in"),
+    ("50: the note does not name the plain-text rule", '"(a slash command such as `/reload-plugins`) is no choice prompt: name it in plain text, in backticks. "\n', ""),
     # item 40: the Stop hook
     ("stop: the choice prompt not checked", "    if not names or names[-1] == ASK_TOOL:", "    if not names:"),
     ("stop: a turn with no tool call noted", "    if not names or names[-1] == ASK_TOOL:",
@@ -459,9 +477,9 @@ def transcript(d, entries, name="t.jsonl"):
     return p
 
 
-def stop_ev(d, path, prompt="p2", active=False, background=()):
+def stop_ev(d, path, prompt="p2", active=False, background=(), last="done"):
     return json.dumps({"hook_event_name": "Stop", "cwd": d, "session_id": "s", "transcript_path": path,
-                       "prompt_id": prompt, "stop_hook_active": active, "last_assistant_message": "done",
+                       "prompt_id": prompt, "stop_hook_active": active, "last_assistant_message": last,
                        "background_tasks": list(background), "session_crons": []})
 
 
@@ -487,6 +505,26 @@ def stop_cases(script, root, check):
     n = noted(out) or ""
     check("40 stop: tools called, no prompt -> a note to the agent", rc == 0 and "ends without a choice prompt" in n
           and "2026-12-04-item-9-x" in n and "step-gated mode" in n and "AskUserQuestion" in n, out)
+    check("50 stop: the note says an owner-typed command is plain text", "plain text" in n and "slash command" in n, out)
+    # item 50 (D-01): a last text that names a slash command in backticks is the owner's next step: no note
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Next:\n1. Type `/reload-plugins`.\n2. Then `/devproc:close`."))
+    check("50 stop: the last text names a slash command in backticks -> quiet", rc == 0 and out.strip() == "", out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Type `/devproc:mode autonomous` when ready."))
+    check("50 stop: a slash command with its arguments in backticks -> quiet", rc == 0 and out.strip() == "", out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Then type /reload-plugins and go on."))
+    check("50 stop: a slash command outside backticks -> a note (D-01: backticks)", rc == 0 and noted(out), out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Saved to `/home/user/run/out.txt`."))
+    check("50 stop: a file path in backticks is no command -> a note", rc == 0 and noted(out), out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last=["`/reload-plugins`"]))
+    check("50 stop: a last message that is not text -> a note", rc == 0 and noted(out), out)
+    # D-02: the devproc skills the agent runs itself are not the owner's commands
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Recorded with skill `/devproc:decision`; ran `/devproc:verify`."))
+    check("50 stop: only agent skills named (decision, verify) -> a note (D-02)", rc == 0 and noted(out), out)
+    for s in ("present", "baseline", "mistake", "usage", "start"):
+        rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="See skill `/devproc:%s`." % s))
+        check("50 stop: agent skill /devproc:%s alone -> a note" % s, rc == 0 and noted(out), out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Ran `/devproc:verify`. Next: type `/devproc:close`."))
+    check("50 stop: an agent skill and an owner command -> quiet", rc == 0 and out.strip() == "", out)
     t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("result", "p2"), ("use", "AskUserQuestion"),
                                  ("result", "p2"), ("text",)])
     rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))

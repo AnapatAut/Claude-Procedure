@@ -9,7 +9,7 @@ The rules in `.claude/rules/devproc/` say what to do; this page says how to call
 
 ## Slash commands
 
-Owner-only commands cannot be run by the agent (the skill refuses the agent's call). When one is needed, tell the owner the exact line to type.
+Owner-only commands cannot be run by the agent (the skill refuses the agent's call). When one is needed, tell the owner the exact line to type: in plain text at the end of the turn, in backticks, said once, never as a choice prompt (the prompt would block the input box; the Stop hook stays quiet for it).
 
 | Command | Who runs it | Arguments | Example | What it does |
 |---|---|---|---|---|
