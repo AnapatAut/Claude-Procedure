@@ -164,6 +164,10 @@ MODE_MUST = [
     ("rule30", "Change the project's files with the host's edit tools", "rule 30: edit tools"),
     ("rule30", "the presentation then shows its full diff", "rule 30: a bulk change shows its diff"),
     ("rule30", "Keep shell read commands plain", "rule 30: plain read commands"),
+    # item 40: a wait for an outside action is a choice prompt; the Stop hook notes a turn that ends without one
+    ("decision", 'the options "Done, go on (Recommended)"', "decision: the wait prompt"),
+    ("rule", "never a request in prose", "the rule: a wait is a prompt"),
+    ("rule", "A Stop hook notes, once per turn", "the rule names the Stop hook"),
 ]
 # item 44: the default Range the skills name is the one the hook writes (unattended.py's DEFAULT_RANGE)
 DEFAULT_IN = ("start", "decision", "mode", "guide")

@@ -37,6 +37,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/scripts/unattended.py\" --stop-hook",
+            "timeout": 30
+          }
+        ]
+      }
     ]
   }
 }

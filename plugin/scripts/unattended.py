@@ -17,6 +17,9 @@ the task branch and open its PR.
                                               names them)
     unattended.py --hook                     (PostToolUse hook on the choice prompt; event on stdin: the Mode
                                               and Push answers)
+    unattended.py --stop-hook                (Stop hook, item 40: a note to the agent when a turn of an open
+                                              step-gated or autonomous task called tools and did not end with
+                                              the choice prompt)
 `devproc-unattended` is the old name of the same command (status, push, pr, ship), kept for one release.
 
 Modes are switched only by the owner's answer to a choice prompt whose header is "Mode" (/devproc:start,
@@ -1108,9 +1111,120 @@ def hook(raw):
     return 0
 
 
+# item 40: the Stop hook. While CURRENT names an open task in step-gated or autonomous mode (D-02), a turn that called
+# a tool and whose last tool call was not the choice prompt gets one note to the agent (D-01: additionalContext, so
+# the turn goes on and the agent asks now; never a block of the owner). Quiet (D-03) when the turn called no tool (a
+# plain answer) or background tasks still run (their result wakes the agent); also when the hook already spoke in
+# this turn (stop_hook_active) or anything cannot be read: a missing note is better than a wrong one.
+ASK_TOOL = "AskUserQuestion"
+STOP_READ_LIMIT = 16 * 1024 * 1024  # the transcript is read backwards from its end, at most this many bytes
+STOP_NOTE = ("devproc (rule 10-modes.md, Stop hook): this turn in task %s (%s mode) ends without a choice prompt. "
+             "If it waits on the owner (a ruling, a go for the next step, an action the owner does outside the "
+             "session), ask that now with AskUserQuestion, the Recommended option first (skill /devproc:decision; "
+             "for an outside action: \"Done, go on (Recommended)\" / \"Not yet\"). If nothing waits on the owner, "
+             "end the turn: this note comes once per turn.")
+
+
+def lines_from_end(f, limit, seen):
+    """The file's lines, last first, reading back from its end until `limit` bytes are read; seen["start"] is set
+    once the file's first line was given."""
+    f.seek(0, os.SEEK_END)
+    end = pos = f.tell()
+    rest = b""
+    while pos > 0 and end - pos < limit:
+        step = min(262144, pos, limit)
+        pos -= step
+        f.seek(pos)
+        parts = (f.read(step) + rest).split(b"\n")
+        rest = parts[0]
+        for part in reversed(parts[1:]):
+            yield part
+    if pos == 0:
+        seen["start"] = True
+        yield rest
+
+
+def turn_tools(path, prompt_id, limit=STOP_READ_LIMIT):
+    """The names of the tools the transcript's last turn called, in order; None when it cannot tell. The turn is
+    the entries since the last user entry (a prompt, a notification, a tool result) of another prompt: user entries
+    carry the turn's promptId, assistant entries carry none, so an assistant entry counts once a user entry of this
+    prompt comes before it. A subagent's entries (isSidechain) are skipped."""
+    if not isinstance(path, str) or not isinstance(prompt_id, str) or not prompt_id:
+        return None
+    try:
+        f = open(path, "rb")
+    except OSError:
+        return None
+    names, pending, seen = [], [], {}
+    with f:
+        for line in lines_from_end(f, limit, seen):
+            if b'"type":"user"' not in line and b'"type":"assistant"' not in line \
+                    and b'"type": "user"' not in line and b'"type": "assistant"' not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(e, dict) or e.get("isSidechain") or e.get("type") not in ("user", "assistant"):
+                continue
+            if e["type"] == "assistant":
+                msg = e.get("message")
+                c = msg.get("content") if isinstance(msg, dict) else None
+                pending.extend(b.get("name") for b in reversed(c if isinstance(c, list) else [])
+                               if isinstance(b, dict) and b.get("type") == "tool_use")
+            elif e.get("promptId") == prompt_id:
+                names.extend(pending)
+                pending = []
+            else:  # the turn before this one: its assistant entries (pending) are not this turn's
+                return list(reversed(names))
+    # the file's start: the session's first turn (assistant entries before its first user entry belong to no turn);
+    # the read limit: the turn's start was not found
+    return list(reversed(names)) if seen.get("start") else None
+
+
+def stop_hook(raw):
+    """Stop hook (item 40): print one note to the agent when the turn should have ended with a choice prompt. Never
+    fails: anything unexpected (a file that is not UTF-8, odd input) keeps it quiet with exit 0, because Claude Code
+    shows a failed Stop hook's Traceback to the owner (review round 1)."""
+    try:
+        return stop_check(raw)
+    except Exception:  # noqa: BLE001 - a hook that only advises must never fail the turn
+        return 0
+
+
+def stop_check(raw):
+    try:
+        ev = json.loads(raw)
+    except ValueError:
+        return 0
+    if not isinstance(ev, dict) or ev.get("hook_event_name") != "Stop" or ev.get("stop_hook_active") is not False:
+        return 0
+    if ev.get("background_tasks"):
+        return 0
+    try:
+        root = devproc_root(ev.get("cwd") or os.getcwd())
+        if root is None:
+            return 0
+        task = open_task(root)
+    except (Refused, OSError, ValueError, subprocess.SubprocessError):  # ValueError: a file that is not UTF-8
+        return 0
+    u = read_json(os.path.join(root, MANDATE))
+    if u is not None and u.get("task") == task:
+        return 0
+    a = read_json(os.path.join(root, AUTONOMOUS))
+    mode = "autonomous" if a is not None and a.get("task") == task else "step-gated"
+    names = turn_tools(ev.get("transcript_path"), ev.get("prompt_id"))
+    if not names or names[-1] == ASK_TOOL:
+        return 0
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": STOP_NOTE % (task, mode)}}))
+    return 0
+
+
 def main(argv):
     if argv[:1] == ["--hook"]:
         return hook(sys.stdin.read())
+    if argv[:1] == ["--stop-hook"]:
+        return stop_hook(sys.stdin.read())
     dry = "--dry-run" in argv
     argv = [a for a in argv if a != "--dry-run"]
     if (not argv or argv[0] not in ("status", "pause", "push", "pr", "ship", "gate")

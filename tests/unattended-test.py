@@ -254,7 +254,43 @@ MUTANTS = [
     ("end: main pushed with force", '"%s:refs/heads/%s" % (end["sha"], base)', '"+%s:refs/heads/%s" % (end["sha"], base)'),
     ("end: merge skipped", "            rc = merge_main(cwd, m, end, dry)\n", "            rc = 0\n"),
     ("end: release skipped", "            rc = release(cwd, m, end, o, dry)\n", "            rc = 0\n"),
-    ("end: checks after the push", "    try:\n        end = check_end(", "    rc = push(root, cwd, dry)\n    try:\n        end = check_end("),]
+    ("end: checks after the push", "    try:\n        end = check_end(", "    rc = push(root, cwd, dry)\n    try:\n        end = check_end("),
+    # item 40: the Stop hook
+    ("stop: the choice prompt not checked", "    if not names or names[-1] == ASK_TOOL:", "    if not names:"),
+    ("stop: a turn with no tool call noted", "    if not names or names[-1] == ASK_TOOL:",
+     "    if names and names[-1] == ASK_TOOL:"),
+    ("stop: background tasks ignored", '    if ev.get("background_tasks"):\n        return 0\n', ""),
+    ("stop: stop_hook_active ignored", ' or ev.get("stop_hook_active") is not False:', ":"),
+    ("stop: unattended not left out", '    if u is not None and u.get("task") == task:\n        return 0\n', ""),
+    ("stop: any task's unattended switch quiets it", '    if u is not None and u.get("task") == task:',
+     "    if u is not None:"),
+    ("stop: the mode always step-gated", '    mode = "autonomous" if a is not None and a.get("task") == task else "step-gated"',
+     '    mode = "step-gated"'),
+    ("stop: the earlier turn's calls counted", "                return list(reversed(names))\n",
+     "                return list(reversed(names + pending))\n"),
+    ("stop: a subagent's calls counted", 'if not isinstance(e, dict) or e.get("isSidechain") or e.get("type")',
+     'if not isinstance(e, dict) or e.get("type")'),
+    ("stop: a skill's text ends the turn", "            elif e.get(\"promptId\") == prompt_id:\n",
+     "            elif e.get(\"promptId\") == prompt_id and not e.get(\"isMeta\"):\n"),
+    ("stop: the first turn not read", '    return list(reversed(names)) if seen.get("start") else None', "    return None"),
+    ("stop: no prompt id taken as a match", ' or not isinstance(prompt_id, str) or not prompt_id:', ":"),
+    ("stop: calls in one entry read in the wrong order", "pending.extend(b.get(\"name\") for b in reversed(c if",
+     "pending.extend(b.get(\"name\") for b in (c if"),
+    ("stop: the event name not checked", 'ev.get("hook_event_name") != "Stop" or ', ""),
+    ("stop: a closed task noted", "        task = open_task(root)\n    except (Refused, OSError, ValueError,",
+     "        task = open(os.path.join(root, \".claude\", \"devproc\", \"CURRENT\")).read().strip()\n"
+     "    except (Refused, OSError, ValueError,"),
+    # review round 1 of item 40
+    ("stop: a line across read chunks split", "        parts = (f.read(step) + rest).split(b\"\\n\")\n",
+     "        parts = f.read(step).split(b\"\\n\")\n"),
+    ("stop: a cut-off read taken as the whole turn", '    return list(reversed(names)) if seen.get("start") else None',
+     "    return list(reversed(names))"),
+    ("stop: an unexpected error fails the hook", "        return stop_check(raw)\n    except Exception:",
+     "        return stop_check(raw)\n    except KeyError:"),
+    ("stop: the read limit not applied to the step", "        step = min(262144, pos, limit)\n",
+     "        step = min(262144, pos)\n"),
+    ("stop: an odd entry ends the read", '                c = msg.get("content") if isinstance(msg, dict) else None\n',
+     '                c = msg.get("content")\n'),]
 
 
 def sh(*a, cwd):
@@ -365,6 +401,183 @@ def range_of(d, task="2026-12-04-item-9-x"):
     """The text of TASK.md's `- Range:` line, "" when there is none or it is empty."""
     m = re.search(r"(?m)^- Range:[ \t]*(.*)$", task_md(d, task=task))
     return m.group(1).strip() if m else ""
+
+
+def transcript(d, entries, name="t.jsonl"):
+    """A Claude Code transcript (one JSON object per line, compact as Claude Code writes it) from short specs:
+    ("prompt", id) the owner's prompt or a notification; ("meta", id) a skill's text in the same prompt;
+    ("result", id) a tool result; ("use", names...) one assistant entry calling those tools; ("text",) assistant
+    text; ("side", names...) a subagent's assistant entry; ("other",) an entry of another type."""
+    lines = []
+    for s in entries:
+        if s[0] in ("prompt", "meta"):
+            e = {"type": "user", "promptId": s[1], "message": {"role": "user", "content": "hello"}}
+            if s[0] == "meta":
+                e["isMeta"] = True
+        elif s[0] == "result":
+            e = {"type": "user", "promptId": s[1], "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "x", "content": "ok"}]}}
+        elif s[0] in ("use", "side"):
+            e = {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "x", "name": n, "input": {}} for n in s[1:]]}}
+            if s[0] == "side":
+                e["isSidechain"] = True
+        elif s[0] == "big":  # ("big", name, size): one call whose input makes the line `size` bytes or more
+            e = {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "x", "name": s[1], "input": {"q": "x" * s[2]}}]}}
+        elif s[0] == "odd":  # an assistant entry whose message is not an object
+            e = {"type": "assistant", "message": "x"}
+        elif s[0] == "text":
+            e = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "done"}]}}
+        else:
+            e = {"type": "attachment", "attachment": {"type": "x"}}
+        lines.append(json.dumps(e, separators=(",", ":")))
+    p = os.path.join(d, name)
+    with open(p, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return p
+
+
+def stop_ev(d, path, prompt="p2", active=False, background=()):
+    return json.dumps({"hook_event_name": "Stop", "cwd": d, "session_id": "s", "transcript_path": path,
+                       "prompt_id": prompt, "stop_hook_active": active, "last_assistant_message": "done",
+                       "background_tasks": list(background), "session_crons": []})
+
+
+# the turn before p2 called a tool and asked nothing: only p2's own entries may count
+EARLIER = [("prompt", "p1"), ("use", "Bash"), ("result", "p1"), ("text",)]
+
+
+def stop_cases(script, root, check):
+    """item 40: the Stop hook (D-01 a note to the agent; D-02 step-gated and autonomous only; D-03 quiet when the
+    turn called no tool or background tasks run)."""
+    def noted(out):
+        try:
+            o = json.loads(out)
+        except ValueError:
+            return None
+        h = o.get("hookSpecificOutput") or {}
+        return h.get("additionalContext") if h.get("hookEventName") == "Stop" else None
+
+    d = project(root, "s1")
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Read"), ("result", "p2"), ("use", "Bash"),
+                                 ("result", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    n = noted(out) or ""
+    check("40 stop: tools called, no prompt -> a note to the agent", rc == 0 and "ends without a choice prompt" in n
+          and "2026-12-04-item-9-x" in n and "step-gated mode" in n and "AskUserQuestion" in n, out)
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("result", "p2"), ("use", "AskUserQuestion"),
+                                 ("result", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: the turn's last call is the choice prompt -> quiet", rc == 0 and out.strip() == "", out)
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "AskUserQuestion"), ("result", "p2"), ("use", "Edit"),
+                                 ("result", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: a tool call after the choice prompt -> a note", rc == 0 and noted(out), out)
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash", "AskUserQuestion"), ("result", "p2"),
+                                 ("result", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: the choice prompt last in one entry of several calls -> quiet", rc == 0 and out.strip() == "", out)
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: no tool call in the turn (the turn before had one) -> quiet", rc == 0 and out.strip() == "", out)
+    t = transcript(d, EARLIER[:3] + [("use", "Bash"), ("prompt", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: the turn before ended on a call with no result (interrupted) -> not this turn's, quiet",
+          rc == 0 and out.strip() == "", out)
+    t = transcript(d, [("prompt", "p0"), ("use", "AskUserQuestion"), ("result", "p0"), ("text",)] + EARLIER[:3]
+                   + [("use", "AskUserQuestion"), ("prompt", "p2"), ("use", "Glob"), ("result", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: the earlier turn's choice prompt does not count for this turn", rc == 0 and noted(out), out)
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("result", "p2"), ("use", "Skill"),
+                                 ("result", "p2"), ("meta", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: a skill's text in the same prompt does not end the turn -> a note", rc == 0 and noted(out), out)
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "AskUserQuestion"), ("result", "p2"), ("side", "Bash"),
+                                 ("other",), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: a subagent's calls are not the turn's -> quiet", rc == 0 and out.strip() == "", out)
+    t = transcript(d, [("use", "Bash"), ("prompt", "p2"), ("use", "Write"), ("result", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: the session's first turn is read to the file's start -> a note", rc == 0 and noted(out), out)
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("result", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, background=[{"id": "b1", "type": "shell"}]))
+    check("40 stop: background tasks still run -> quiet", rc == 0 and out.strip() == "", out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, active=True))
+    check("40 stop: the hook spoke already this turn (stop_hook_active) -> quiet", rc == 0 and out.strip() == "", out)
+    t0 = transcript(d, [("prompt", None), ("use", "Bash"), ("result", None), ("text",)], name="t0.jsonl")
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t0, prompt=None))
+    check("40 stop: no prompt id (entries without one either) -> quiet", rc == 0 and out.strip() == "", out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, os.path.join(d, "missing.jsonl")))
+    check("40 stop: no transcript -> quiet", rc == 0 and out.strip() == "", out)
+    rc, out = run(script, ["--stop-hook"], d, "not json")
+    check("40 stop: bad input -> quiet", rc == 0 and out.strip() == "", out)
+    rc, out = run(script, ["--stop-hook"], d, json.dumps(dict(json.loads(stop_ev(d, t)), hook_event_name="SubagentStop")))
+    check("40 stop: another event -> quiet", rc == 0 and out.strip() == "", out)
+    write_switch(d, "AUTONOMOUS", {"task": "2026-12-04-item-9-x", "by": "t", "at": "t"})
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: autonomous mode is checked and named", rc == 0 and "autonomous mode" in (noted(out) or ""), out)
+    write_switch(d, "AUTONOMOUS", {"task": "2026-12-01-other", "by": "t", "at": "t"})
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: another task's autonomous switch is not this task's mode", rc == 0
+          and "step-gated mode" in (noted(out) or ""), out)
+    write_switch(d, "UNATTENDED", {"task": "2026-12-04-item-9-x", "branch": "item-9-x", "by": "t", "at": "t"})
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: unattended mode is left out (D-02) -> quiet", rc == 0 and out.strip() == "", out)
+    write_switch(d, "UNATTENDED", {"task": "2026-12-01-other", "branch": "other", "by": "t", "at": "t"})
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: another task's unattended switch does not quiet it", rc == 0 and noted(out), out)
+    # review round 1: a line longer than one read chunk (256 KiB) across chunk boundaries; the choice prompt is in it
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("result", "p2"), ("big", "AskUserQuestion", 600000),
+                                 ("result", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: a choice prompt on a line longer than a read chunk is read whole -> quiet",
+          rc == 0 and out.strip() == "", out)
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("odd",), ("result", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: an entry whose message is not an object is skipped -> a note", rc == 0 and noted(out), out)
+    # the read limit, through the module itself (a turn whose start lies beyond it is not known: None, quiet)
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("big", "Read", 5000), ("result", "p2"), ("use", "Bash"),
+                                 ("result", "p2"), ("text",)])
+    try:
+        import importlib.util
+        sys.dont_write_bytecode = True  # no __pycache__ beside the script under test
+        spec = importlib.util.spec_from_file_location("unattended_under_test", script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        cut, whole = mod.turn_tools(t, "p2", limit=1000), mod.turn_tools(t, "p2", limit=100000)
+    except Exception as ex:  # noqa: BLE001 - a crash of the module is a red case, never the test's own crash
+        cut, whole = "crash", repr(ex)
+        print("CRASH: a Traceback from turn_tools (%s)" % type(ex).__name__, file=sys.stderr)  # review round 2
+    check("40 stop: a turn whose start is beyond the read limit is not known (None)", cut is None, repr(cut))
+    check("40 stop: within the limit the turn's calls are read in order", whole == ["Read", "Bash"], repr(whole))
+    with open(os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x", "TASK.md"), "wb") as fh:
+        fh.write(b"# Task: t\n- Status: open\n\xff\xfe\n")
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("result", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: a TASK.md that is not UTF-8 -> quiet, exit 0", rc == 0 and out.strip() == "", out)
+    # review round 2: the wrapper that keeps an unexpected error quiet (a cwd that is no string fails inside git's
+    # call). Run directly, not with run(): without the wrapper the symptom is a stack trace on stderr, and the
+    # case must stay a red case, not be read as a crash of the test
+    r = subprocess.run([sys.executable, "-I", script, "--stop-hook"], cwd=d, capture_output=True, text=True, env=ENV,
+                       input=json.dumps(dict(json.loads(stop_ev(d, t)), cwd=12)))
+    check("40 stop: an unexpected error in the hook -> exit 0, nothing on stderr", r.returncode == 0
+          and r.stdout.strip() == "" and r.stderr == "",
+          "exit %d, stdout %d chars, stderr %d lines" % (r.returncode, len(r.stdout), len(r.stderr.splitlines())))
+    d = project(root, "s2", status="closed")
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("result", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: a closed task -> quiet", rc == 0 and out.strip() == "", out)
+    d = os.path.join(root, "s3")
+    os.makedirs(d)
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("result", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+    check("40 stop: not a devproc folder -> quiet", rc == 0 and out.strip() == "", out)
+    with open(os.path.join(HERE, "..", "plugin", "hooks", "hooks.json")) as f:
+        stop = (json.load(f).get("hooks") or {}).get("Stop") or []
+    cmds = [h.get("command", "") for e in stop for h in e.get("hooks", [])]
+    check("40 hooks.json runs the Stop hook", cmds == ['python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/unattended.py" '
+                                                       '--stop-hook'], json.dumps(stop))
 
 
 def cases(script):
@@ -1289,6 +1502,7 @@ def cases(script):
               and "z (written" not in decisions_md(d), out + decisions_md(d))
         rc, out = run(script, ["gate", "the owner’s Push answer"], d)
         check("43 devproc gate refuses the typographic apostrophe too", rc == 1 and "cannot read as" in out, out)
+        stop_cases(script, root, check)
     finally:
         shutil.rmtree(root)
     print("unattended-test: %d/%d passed" % (sum(results), len(results)))

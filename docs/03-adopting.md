@@ -120,6 +120,8 @@ In unattended mode, when the mandate's Range names merge (and release), steps 1 
 
 ## Test evidence (2026-12-08, version 0.2.27)
 
+0.2.30: a Stop hook (item 40). While a task is open in step-gated or autonomous mode, a turn that called tools and did not end with a choice prompt gets one note to the agent, which then asks the prompt it owed or ends the turn; the owner sees a "Stop hook says" line. Quiet for a plain answer with no tool call, while background tasks run, and in unattended mode. Rule `10-modes.md` and skill `/devproc:decision` add the wait prompt for an action the owner does outside the session ("Done, go on" / "Not yet"). A project that changed its own `10-modes.md` keeps it on upgrade: copy the sentence from the diff the upgrade prints.
+
 0.2.29: the rule `30-work.md` gains one line (item 26): change the project's files with the host's edit tools (Claude Code: Edit and Write), never with `sed -i`, inline python, a heredoc or `cp` over a tracked file; a bulk mechanical change may use a script, with its full diff in the presentation; shell read commands stay plain. Nothing else changes. A project that changed its own `30-work.md` keeps its file on upgrade: copy the line from the diff the upgrade prints.
 
 0.2.28: the guard's planted-defect run takes about 7 minutes instead of 15 (item 48). Nothing changes for a project: the plugin's code is the same but for its version. `tests/guard-mutants.py` builds the self-test's setup once per worker and loads it for each planted defect; the self-test has two new cases. Release checks: guard self-test 710/710, all planted defects caught (guard 362 in about 7 minutes, unattended, tracker, launcher and installer), kill sweep and serial e2e 0 failures.
