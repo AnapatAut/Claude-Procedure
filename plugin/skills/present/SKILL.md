@@ -19,7 +19,7 @@ Present the step. The full presentation goes to a file; the chat gets the short 
 2. In chat, the short form (the owner reads on a phone; markdown bold shows in chat, not in the choice dialog):
    ```
    DONE: <step>, <one-line result>.        (RED: when a check is red)
-   CHECKS: <check> <exit or count> · ...   (verify, planted defects, review: what ran on this state)
+   CHECKS: all green (<what ran>)          (or the red and skipped ones: <check> <exit or count> · ...)
    MISTAKES: A-nnn ...                     (only when rows were added)
    OUT OF SCOPE: <find> -> item N          (only when there are finds)
    ```

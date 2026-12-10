@@ -93,7 +93,7 @@ MUTANTS = [
     ("push Recommended mark not stripped", 're.sub(r"\\s*\\(Recommended\\)\\s*$", "", a.strip()) == PUSH_LABEL]',
      "a.strip() == PUSH_LABEL]"),
     ("two Push questions accepted", "    if len(pushes) != 1 or len(picked) != 1:", "    if not picked:"),
-    ("push sha not checked", '        if git(cwd, "rev-parse", "--verify", "-q", full) != sha:', "        if False:"),
+    ("push sha not checked", "        if not same_id(sha, sha_now):", "        if False:"),
     ("push ambiguous name accepted", "    return found[0] if len(found) == 1 else None", "    return found[0] if found else None"),
     ("another Push answer keeps the pass", "        gone = remove(root, PUSHPASS)\n        gone = remove(root, RELEASEPASS)",
      "        gone = False\n        gone = remove(root, RELEASEPASS)"),
@@ -217,8 +217,30 @@ MUTANTS = [
     # item 35: commit + push in one click
     ("commit+push line not read", "    nexts = COMMIT_PUSH_LINE.findall(question)", "    nexts = []"),
     ("commit+push: two lines accepted", "    if len(lines) + len(nexts) != 1:", "    if not lines and not nexts:"),
-    ("commit+push: parent not checked", '        if git(cwd, "rev-parse", "--verify", "-q", full) != parent:', "        if False:"),
-    ("commit+push: staged tree not checked", '        if git(cwd, "write-tree") != tree:', "        if False:"),
+    ("commit+push: parent not checked", "        if not same_id(parent, parent_now):", "        if False:"),
+    ("commit+push: staged tree not checked", "        if not same_id(tree, tree_now):", "        if False:"),
+    ("51: any id accepted", "    return isinstance(now, str) and now.startswith(given)", "    return isinstance(now, str)"),
+    ("51: a 12-character id not read", 'GIT_ID = r"[0-9a-f]{12}(?:[0-9a-f]{28})?"', 'GIT_ID = r"[0-9a-f]{40}"'),
+    ("51: the short tree recorded, not the full one",
+     '        nxt = {"ref": full, "tree": tree_now, "parent": parent_now}',
+     '        nxt = {"ref": full, "tree": tree, "parent": parent}'),
+    ("51: the short ref id recorded, not the full one", "        refs[full] = sha_now", "        refs[full] = sha"),
+    ("51: notes=run/<file> not read", 'notes=([0-9a-f]{64}|" + RUN_FILE', 'notes=([0-9a-f]{64}|x" + RUN_FILE'),
+    ("51: the notes file not hashed", "            notes_file, notes = notes, run_file_sha256(root, task, notes)",
+     "            notes_file = notes"),
+    ("51: the notes path not in the note", "task_path(task, notes_file)", "notes_file"),
+    ("51: a link or .. in a run/ path read", "    if os.path.realpath(path) != path:", "    if False:"),
+    ("51: run/ itself resolved before the compare (round 1)",
+     '    path = os.path.join(os.path.realpath(root), ".claude", "devproc", "tasks", task, *rel.split("/"))',
+     '    path = os.path.join(os.path.realpath(os.path.join(root, ".claude", "devproc", "tasks", task, "run")), '
+     '*rel.split("/")[1:])'),
+    ("51: the open follows a link (round 1)", "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NONBLOCK"),
+    ("51: the open blocks on a FIFO (round 1)", "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NOFOLLOW"),
+    ("51: a run/ entry that is not a regular file read", "not stat.S_ISREG(st.st_mode) or ", ""),
+    ("51: a run/ file over 2 MiB read", " or st.st_size > RUN_FILE_MAX", ""),
+    ("51: post file=run/<path> not read", '|file=(" + RUN_FILE', '|nofile=(" + RUN_FILE'),
+    ("51: the post file not hashed", "        sha = run_file_sha256(root, task, rel)", "        sha = rel"),
+    ("51: the post file's path not in the note", "task_path(task, rel) if rel else", "rel if rel else"),
     ("commit+push: checkout not checked", ' or git(cwd, "symbolic-ref", "--quiet", "HEAD") != full:', ":"),
     ("commit+push: next not recorded", '    if nxt:\n        p["next"] = nxt', '    if False:\n        p["next"] = nxt'),
     # items 39 + 41: ship --merge --release
@@ -1537,6 +1559,126 @@ def cases(script):
         rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_))
         check("49 Post (devproc) alone -> a post pass, no word to close", rc == 0 and mandate(d, "POSTPASS") is not None
               and "marks the task closed" not in out and "marked closed" not in decisions_md(d), out)
+
+        # item 51 (D-01): git ids as their first 12 characters; the notes and the close file named in the task's run/
+        def run_dir(d, *files):
+            """The task's run/ folder with the files given as (name, text); returns the folder."""
+            r_dir = os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x", "run")
+            os.makedirs(r_dir, exist_ok=True)
+            for name, text in files:
+                os.makedirs(os.path.dirname(os.path.join(r_dir, name)), exist_ok=True)
+                with open(os.path.join(r_dir, name), "w") as fh:
+                    fh.write(text)
+            return r_dir
+
+        def sha_of(path):
+            return __import__("hashlib").sha256(open(path, "rb").read()).hexdigest()
+        d = started(root, "sh1")
+        tree = staged(d)
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s"
+                                                     % (br, tree[:12], rev(d, br)[:12])))
+        p = mandate(d, "PUSHPASS")
+        check("51 commit+push with 12-character ids -> pass with the full tree and parent", rc == 0 and p is not None
+              and p.get("next") == {"ref": "refs/heads/" + br, "tree": tree, "parent": rev(d, br)}, out)
+        d = started(root, "sh2")
+        tree = staged(d)
+        staged(d, "more.txt")
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s"
+                                                     % (br, tree[:12], rev(d, br)[:12])))
+        check("51 a 12-character tree that is not the staged one -> no pass", rc == 0
+              and mandate(d, "PUSHPASS") is None and "are not the tree" in out, out)
+        d = started(root, "sh3")
+        tree = staged(d)
+        for n_ in (11, 13):
+            rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s"
+                                                         % (br, tree[:n_], rev(d, br)[:12])))
+            check("51 a %d-character tree -> the line is not read, no pass" % n_, rc == 0
+                  and mandate(d, "PUSHPASS") is None and "exactly one line" in out, out)
+        d = started(root, "sh4")
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc push: origin %s=%s" % (br, rev(d, br)[:12])))
+        p = mandate(d, "PUSHPASS")
+        check("51 push line with a 12-character id -> pass with the full id", rc == 0 and p is not None
+              and p.get("refs") == {"refs/heads/" + br: rev(d, br)}, out)
+        d = started(root, "sh5")
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc push: origin %s=%s" % (br, rev(d, "main")[:12])))
+        check("51 push line with the 12 characters of another commit -> no pass", rc == 0
+              and mandate(d, "PUSHPASS") is None and "is not at" in out, out)
+        d = started(root, "sh6")
+        r_dir = run_dir(d, ("notes-9.9.9.md", "Notes.\n"))
+        tree = staged(d)
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s tag=v9.9.9 "
+                                                     "notes=run/notes-9.9.9.md" % (br, tree[:12], rev(d, br)[:12])))
+        r_ = mandate(d, "RELEASEPASS")
+        check("51 notes named as run/<file> -> a release pass with that file's sha256, the note names its path",
+              rc == 0 and r_ is not None and r_.get("notes") == sha_of(os.path.join(r_dir, "notes-9.9.9.md"))
+              and r_.get("tree") == tree and mandate(d, "PUSHPASS") is not None
+              and "FILE: .claude/devproc/tasks/2026-12-04-item-9-x/run/notes-9.9.9.md," in out, out)
+        for name, setup, rel, want in (
+                ("sh7", None, "run/missing.md", "is not a file in the task's run/ folder"),
+                ("sh8", "up", "run/sub/../../TASK.md", "is not a file in the task's run/ folder"),
+                ("sh9", "link", "run/link.md", "is not a file in the task's run/ folder"),
+                ("sh10", "dir", "run/sub", "is not a regular file"),
+                ("sh11", "big", "run/big.md", "is not a regular file of at most 2 MiB")):
+            d = started(root, name)
+            r_dir = run_dir(d, ("sub/x.md", "x\n"))
+            if setup == "link":
+                os.symlink(os.path.join(r_dir, "sub", "x.md"), os.path.join(r_dir, "link.md"))
+            if setup == "big":
+                run_dir(d, ("big.md", "x" * (2 * 1024 * 1024 + 1)))
+            tree = staged(d)
+            rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s "
+                                                         "tag=v9.9.9 notes=%s" % (br, tree[:12], rev(d, br)[:12], rel)))
+            check("51 notes %s -> no pass" % rel, rc == 0 and mandate(d, "PUSHPASS") is None
+                  and mandate(d, "RELEASEPASS") is None and want in out, out)
+        d = project(root, "sp1")
+        r_dir = run_dir(d, ("close-1/close.md", "Close note.\n"))
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 file=run/close-1/close.md"))
+        p = mandate(d, "POSTPASS")
+        check("51 post line with file=run/<path> -> a post pass with that file's sha256, the note names its path",
+              rc == 0 and p is not None and p.get("id") == "32"
+              and p.get("sha256") == sha_of(os.path.join(r_dir, "close-1", "close.md"))
+              and "--sha256 " + p.get("sha256", "-") in out
+              and "FILE: .claude/devproc/tasks/2026-12-04-item-9-x/run/close-1/close.md)" in out, out)
+        d = project(root, "sp2")
+        r_dir = run_dir(d)
+        os.symlink(os.path.join(d, ".claude", "devproc", "config.json"), os.path.join(r_dir, "close.md"))
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 file=run/close.md"))
+        check("51 post file that is a link -> no pass", rc == 0 and mandate(d, "POSTPASS") is None
+              and "is not a file in the task's run/ folder" in out, out)
+        # review round 1: run/ itself a link to a folder outside the task; a FIFO; a link the realpath compare missed
+        d = project(root, "sp3")
+        outside = os.path.join(root, "sp3-outside")
+        os.makedirs(outside)
+        with open(os.path.join(outside, "close.md"), "w") as fh:
+            fh.write("Not the task's.\n")
+        os.symlink(outside, os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x", "run"))
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 file=run/close.md"))
+        check("51 run/ itself a link to a folder outside the task -> no pass", rc == 0
+              and mandate(d, "POSTPASS") is None and "is not a file in the task's run/ folder" in out, out)
+
+        def in_hook(code, *args):
+            """Run code with the hook's module loaded as u, 20 s at most (a hang is red, not a stuck run)."""
+            pre = ("import importlib.util, sys\nspec = importlib.util.spec_from_file_location('u', sys.argv[1])\n"
+                   "u = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(u)\n")
+            try:
+                r = subprocess.run([sys.executable, "-I", "-c", pre + code, script] + list(args), capture_output=True,
+                                   text=True, timeout=20, env=ENV, stdin=subprocess.DEVNULL)
+            except subprocess.TimeoutExpired:
+                return "TIMEOUT: the hook hung"
+            return r.stdout + r.stderr
+        refused = ("try:\n    print('SHA', u.run_file_sha256(sys.argv[2], '2026-12-04-item-9-x', sys.argv[3]))\n"
+                   "except u.Refused as e:\n    print('REFUSED', e)\n")
+        d = project(root, "sp4")
+        os.mkfifo(os.path.join(run_dir(d), "pipe"))
+        out = in_hook(refused, d, "run/pipe")
+        check("51 a FIFO in run/ -> refused at once, no hang", "REFUSED run/pipe is not a regular file" in out, out)
+        d = project(root, "sp5")
+        r_dir = run_dir(d, ("real.md", "x\n"))
+        os.symlink("real.md", os.path.join(r_dir, "link.md"))
+        out = in_hook("u.os.path.realpath = lambda p: p  # the file swapped for a link after the compare\n" + refused,
+                      d, "run/link.md")
+        check("51 a link the path compare did not see -> the open refuses it", "REFUSED run/link.md is not a file"
+              in out, out)
 
         # item 43 (D-01): the hook writes a gate line, with the clock's time, for every answered question
         iso = r"- \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2} "

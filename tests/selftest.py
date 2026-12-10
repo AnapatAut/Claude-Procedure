@@ -1278,7 +1278,9 @@ def privacy_cases(tmp, remote, me):
     # notes' sha256 (one `gh release create <tag> --verify-tag --notes-file <file>`): one click for a release
     notes_body = "Release notes for v9.9.9.\n"
 
-    def cpt_clicked(notes=False, tag=True, before=None, body=None):
+    hook_notes = {}
+
+    def cpt_clicked(notes=False, tag=True, before=None, body=None, in_run=False):
         body = body or notes_body
         d = mandate_repo(mandate=None)
         own_origin = d + ".origin.git"  # its own remote: the tag v9.9.9 of one case is not another's
@@ -1293,6 +1295,13 @@ def privacy_cases(tmp, remote, me):
         line = "devproc commit+push: origin item-9-x tree=%s parent=%s%s%s" % (
             tree, rev(d, "item-9-x"), " tag=v9.9.9" if tag else "",
             " notes=" + hashlib.sha256(body.encode()).hexdigest() if notes else "")
+        if in_run:  # item 51 (D-01): 12-character ids, the notes named in the task's run/ folder
+            with open(pdp(d, "CURRENT")) as f:
+                run_dir = pdp(d, "tasks", f.read().strip(), "run")
+            os.makedirs(run_dir)
+            write(os.path.join(run_dir, "notes-9.9.9.md"), body)
+            line = "devproc commit+push: origin item-9-x tree=%s parent=%s tag=v9.9.9 notes=run/notes-9.9.9.md" % (
+                tree[:12], rev(d, "item-9-x")[:12])
         q = {"question": "Commit, tag, push and release?\n" + line, "header": "Push",
              "options": [{"label": "Push (devproc)", "description": "x"}, {"label": "Not yet", "description": "y"}]}
         ev = {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": d,
@@ -1301,8 +1310,16 @@ def privacy_cases(tmp, remote, me):
                            text=True, env=ENV, cwd=d)
         assert os.path.isfile(pdp(d, "PUSHPASS")), r.stdout + r.stderr
         assert os.path.isfile(pdp(d, "RELEASEPASS")) == notes, r.stdout + r.stderr
+        hook_notes[d] = r.stdout
         sh("git", "commit", "-q", "-m", "new (item 9)", cwd=d)
         return d
+
+    def note_cmd(d, start):
+        """item 51 (review round 1): the command the hook's note names, its FILE replaced by the path the note
+        gives; a note without them gives a command that asks (a red case, no crash)."""
+        m = re.search(r"`(%s[^`]*)` \(FILE: ([^,)]+)[,)]" % re.escape(start), hook_notes.get(d, ""))
+        return (re.sub(r"(?<= )FILE(?= |$)", lambda _: m.group(2), m.group(1)) if m
+                else "echo no command in the hook's note")
 
     def tagged(d, *extra, push=True):
         sh("git", "tag", *(extra or ("-a", "-m", "v9.9.9", "v9.9.9")), cwd=d)
@@ -1359,6 +1376,7 @@ def privacy_cases(tmp, remote, me):
     rdash2 = tagged(cpt_clicked(notes=True))  # review round 3: a name gh may read as an option, scanned as a file
     shutil.copyfile(os.path.join(rdash2, "notes.md"), os.path.join(rdash2, "-notes.md"))
     rbig = tagged(cpt_clicked(notes=True, body=notes_body + "x" * (2 * 1024 * 1024) + "\n"))  # clicked, over 2 MiB
+    rrun = tagged(cpt_clicked(notes=True, in_run=True))  # item 51: the release command as the hook's note gives it
     for label, ev, want, must in (
             ("an expired release pass asks", bash(rel, ri), A, "explicit go"),
             ("the commit and its tag, pushed together: allow", bash("git push origin item-9-x v9.9.9", ta), "allow",
@@ -1369,6 +1387,8 @@ def privacy_cases(tmp, remote, me):
             ("another tag name asks", bash("git push origin item-9-x v9.9.8", te), A, "explicit go"),
             ("a tag the click did not name asks", bash("git push origin item-9-x v9.9.9", tx), A, "explicit go"),
             ("the clicked release: allow", bash(rel, ra), "allow", "GitHub release approved"),
+            ("51: short ids and notes=run/<file>, the note's own command: allow",
+             bash(note_cmd(rrun, "gh release create"), rrun), "allow", "GitHub release approved"),
             ("the same release again asks (one use)", bash(rel, ra), A, "explicit go"),
             ("notes changed after the click: the release asks", bash(rel, rb), A, "explicit go"),
             ("a lightweight tag: the release asks", bash(rel, rc_), A, "explicit go"),
@@ -1424,10 +1444,28 @@ def privacy_cases(tmp, remote, me):
         assert os.path.isfile(pdp(d, "POSTPASS")), r.stdout + r.stderr
         return d
 
+    def posted_in_run():
+        """item 51 (review round 1): the Post line names the close file in the task's run/ folder; the guard gets the
+        command the hook's note gives, its tracker.py the one beside the guard under test."""
+        d = mandate_repo(mandate=None)
+        with open(pdp(d, "CURRENT")) as f:
+            close = pdp(d, "tasks", f.read().strip(), "run", "close-1", "close.md")
+        os.makedirs(os.path.dirname(close))
+        write(close, "Closed at abc123.\n")
+        q = {"question": "Post the close note?\ndevproc post: 32 file=run/close-1/close.md", "header": "Post",
+             "options": [{"label": "Post (devproc)", "description": "x"}, {"label": "Not yet", "description": "y"}]}
+        ev = {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": d, "tool_input": {"questions": [q]},
+              "tool_response": {"questions": [q], "answers": {q["question"]: "Post (devproc)"}}}
+        r = subprocess.run([sys.executable, "-I", hook_py, "--hook"], input=json.dumps(ev), capture_output=True,
+                           text=True, env=ENV, cwd=d)
+        hook_notes[d] = r.stdout
+        return d, re.sub(r"^python3 -I \S+", lambda _: "python3 -I " + tracker_py, note_cmd(d, "python3 -I "))
+
     def post_cmd(d, item="32", f="close.md", tr=None, extra=""):
         return "python3 -I %s post %s %s --sha256 %s%s" % (tr or tracker_py, item, f, sha(os.path.join(d, "close.md")),
                                                          extra)
     qa = posted()
+    qrun, qrun_cmd = posted_in_run()
     qi = posted()
     qf = posted()
     write(os.path.join(qf, "close.md"), "Closed at abc123, edited after the click.\n")
@@ -1459,6 +1497,7 @@ def privacy_cases(tmp, remote, me):
     shutil.copyfile(os.path.join(qp5, "close.md"), os.path.join(qp5, "$(touch PWNED)"))
     for label, ev, want, must in (
             ("the clicked post: allow", bash(post_cmd(qa), qa), "allow", "Post click"),
+            ("51: file=run/<path>, the note's own command: allow", bash(qrun_cmd, qrun), "allow", "Post click"),
             ("the same post again asks (one use)", bash(post_cmd(qa), qa), A, "publishes to the tracker"),
             ("another item asks", bash(post_cmd(qi, item="33"), qi), A, "publishes to the tracker"),
             ("the file changed after the click asks", bash(post_cmd(qf), qf), A, "publishes to the tracker"),

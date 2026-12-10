@@ -177,14 +177,27 @@ MODE_MUST = [
     ("decision", "a devproc skill the agent runs itself (verify, decision, present, baseline, mistake, usage, start) does not count", "decision: agent skills do not count"),
     ("guide", "in plain text at the end of the turn, in backticks, said once, never as a choice prompt", "the guide: an owner-only command"),
     # item 49: a release in one Push click; the close's post and "mark closed" in one question
-    ("decision", "add `tag=v<X>` to the line, and `notes=<sha256sum of the notes file, now>`", "decision: the release click"),
+    ("decision", "add `tag=v<X>` to the line, and `notes=run/<file>` after it", "decision: the release click"),
     ("decision", "`gh release create v<X> --verify-tag --notes-file <file>`", "decision: the release command"),
     ("decision", "`Post and close (devproc)` (Recommended: post, then mark the task closed", "decision: post and close"),
     ("close", "ask one Post question with the options `Post and close (devproc)` (Recommended)", "close: one question"),
     ("close", "set the Status line only after the post ran and its read-back showed the text", "close: after the read-back"),
     ("rule", "a release is one Push click (commit, tag, push and the GitHub release)", "the rule: a release in one click"),
-    ("guide", "add `tag=v<X> notes=<sha256 of the notes file>` to the line", "the guide: the release click"),
+    ("guide", "add `tag=v<X> notes=run/<notes file>` to the line", "the guide: the release click"),
     ("guide", "`Post and close (devproc)` (post, then mark the task closed", "the guide: post and close"),
+    # item 51 (D-01): shorter owner prompts: an all-green CHECKS line, 12-character ids, files named in run/
+    ("decision", "the CHECKS line says so in words and names what ran (`CHECKS: all green", "decision: all green"),
+    ("decision", "numbers only for a check that is red or did not run", "decision: numbers only when red"),
+    ("decision", "descriptions of a few words, saying only what the label does not", "decision: short descriptions"),
+    ("decision", "its first 12 characters, since 0.2.33; the hook reads the full id at the click", "decision: short push ids"),
+    ("decision", "each id as its first 12 characters, since 0.2.33", "decision: short commit+push ids"),
+    ("decision", "`devproc post: <id> file=run/<path>`", "decision: the post file by name"),
+    ("rule", "(\"all green\" and what ran, when all passed; numbers only for a check that is red or did not run)",
+     "the rule: all green"),
+    ("rule", "option descriptions of a few words, only what the label does not say", "the rule: short descriptions"),
+    ("close", "its line names the draft as `file=run/close-<YYYYMMDD-HHMMSS>/close.md`", "close: the post file by name"),
+    ("guide", "each sha as the first 12 characters of what `git rev-parse <ref>` prints now", "the guide: short push ids"),
+    ("guide", "`devproc post: <id> file=run/<path>`", "the guide: the post file by name"),
 ]
 # item 44: the default Range the skills name is the one the hook writes (unattended.py's DEFAULT_RANGE)
 DEFAULT_IN = ("start", "decision", "mode", "guide")

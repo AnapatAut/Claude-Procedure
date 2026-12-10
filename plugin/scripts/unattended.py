@@ -32,7 +32,8 @@ question asked alone (item 44) keeps a Range already there, and on an empty Rang
 prompt it writes no default, and a Range written in a form it does not read refuses the switch.
 
 The owner's go for a push can be the only ask (item 25): a choice prompt with the header "Push" whose question
-carries the line `devproc push: <remote> <ref>=<sha> ...` (each sha as `git rev-parse <ref>` prints it). When the
+carries the line `devproc push: <remote> <ref>=<sha> ...` (each sha as `git rev-parse <ref>` prints it, in full or
+its first 12 characters, item 51; the pass records the full id read at the click). When the
 owner picks "Push (devproc)", this hook checks each ref is at its sha now and writes .claude/devproc/PUSHPASS:
 the task, repo, remote, its push URLs, the refs, git's config and hooks fingerprint, 10 minutes. The guard lets
 exactly that plain `git push <remote> <ref> ...` through once, without a second ask, and deletes the pass. Every
@@ -62,6 +63,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -77,17 +79,24 @@ PUSH_HEADER = "Push"
 PUSH_LABEL = "Push (devproc)"
 PUSHPASS = os.path.join(".claude", "devproc", "PUSHPASS")
 PASS_SECONDS = 600
+# item 51 (D-01): a git id in a Push line, in full or as its first 12 characters; the hook compares it with the id
+# it reads from the repo at the click and records that full id, so the guard's checks do not change
+GIT_ID = r"[0-9a-f]{12}(?:[0-9a-f]{28})?"
+# item 51 (D-01): a file a question names by its path in the task's run/ folder, hashed by the hook at the click
+RUN_FILE = r"run/[A-Za-z0-9_][A-Za-z0-9._/-]*"
+RUN_FILE_MAX = 2 * 1024 * 1024  # the guard's limit for a notes file (the privacy scan reads the first 2 MiB)
 # the one line a Push question carries: devproc push: <remote> <ref>=<sha> [<ref>=<sha> ...]
 PUSH_LINE = re.compile(r"(?m)^[ \t>*`-]*devproc push:[ \t]+([A-Za-z0-9_][A-Za-z0-9._-]*)"
-                       r"((?:[ \t]+[A-Za-z0-9_][A-Za-z0-9._/-]*=[0-9a-f]{40})+)[ \t`]*$")
+                       r"((?:[ \t]+[A-Za-z0-9_][A-Za-z0-9._/-]*=" + GIT_ID + r")+)[ \t`]*$")
 # commit + push in one click (item 35): the commit is not made yet; the line names its tree (git write-tree of the
 # staged files) and its parent (the branch's commit now)
 # item 49: the line may name a tag to make on that commit and push with the branch (tag=<name>), and with it the
 # sha256 of the release notes file for one `gh release create <tag> --verify-tag --notes-file <file>` (notes=<sha256>)
+# item 51 (D-01): tree and parent may be given as 12 characters, and the notes as the file (notes=run/<path>)
 COMMIT_PUSH_LINE = re.compile(r"(?m)^[ \t>*`-]*devproc commit\+push:[ \t]+([A-Za-z0-9_][A-Za-z0-9._-]*)[ \t]+"
-                              r"([A-Za-z0-9_][A-Za-z0-9._/-]*)[ \t]+tree=([0-9a-f]{40})[ \t]+parent=([0-9a-f]{40})"
-                              r"(?:[ \t]+tag=([A-Za-z0-9_][A-Za-z0-9._-]*)(?:[ \t]+notes=([0-9a-f]{64}))?)?"
-                              r"[ \t`]*$")
+                              r"([A-Za-z0-9_][A-Za-z0-9._/-]*)[ \t]+tree=(" + GIT_ID + r")[ \t]+parent=(" + GIT_ID +
+                              r")(?:[ \t]+tag=([A-Za-z0-9_][A-Za-z0-9._-]*)(?:[ \t]+notes=([0-9a-f]{64}|" + RUN_FILE +
+                              r"))?)?[ \t`]*$")
 # the one-time pass for the GitHub release of a commit+push click that named the notes (item 49, D-01)
 RELEASEPASS = os.path.join(".claude", "devproc", "RELEASEPASS")
 # the Post click (item 35): one tracker post the owner approved in a choice prompt, let through once by the guard
@@ -98,7 +107,9 @@ POST_LABEL = "Post (devproc)"
 POST_CLOSE_LABEL = "Post and close (devproc)"
 POSTPASS = os.path.join(".claude", "devproc", "POSTPASS")
 # the one line a Post question carries: devproc post: <id> sha256=<the file's sha256>
-POST_LINE = re.compile(r"(?m)^[ \t>*`-]*devproc post:[ \t]+([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]+sha256=([0-9a-f]{64})[ \t`]*$")
+# item 51 (D-01): or devproc post: <id> file=run/<path>, the file in the task's run/ folder, hashed at the click
+POST_LINE = re.compile(r"(?m)^[ \t>*`-]*devproc post:[ \t]+([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]+"
+                       r"(?:sha256=([0-9a-f]{64})|file=(" + RUN_FILE + r"))[ \t`]*$")
 MODE_LINE = re.compile(r"(?m)^([ \t]*[-*][ \t]*\**Mode\**[ \t]*:\**[ \t]*)[^\n]*$")
 RANGE_LINE = re.compile(r"(?m)^[ \t]*[-*][ \t]*\**Range\**[ \t]*:\**[ \t]*(\S[^\n]*)?$")
 RANGE_SUB = re.compile(r"(?m)^([ \t]*[-*][ \t]*\**Range\**[ \t]*:\**[ \t]*)[^\n]*$")
@@ -863,20 +874,25 @@ def push_pass(root, cwd, question):
     nexts = COMMIT_PUSH_LINE.findall(question)
     if len(lines) + len(nexts) != 1:
         raise Refused("the Push question must carry exactly one line `devproc push: <remote> <ref>=<sha> ...` or "
-                      "`devproc commit+push: <remote> <branch> tree=<sha> parent=<sha> [tag=<name> [notes=<sha256>]]`")
+                      "`devproc commit+push: <remote> <branch> tree=<sha> parent=<sha> [tag=<name> "
+                      "[notes=<sha256 or run/file>]]`")
     nxt = None
-    tag = notes = None
+    tag = notes = notes_file = None
     if nexts:  # item 35: the commit not made yet; its tree (the staged files) and its parent (the branch now)
         remote, branch, tree, parent, tag, notes = nexts[0]
         tag, notes = tag or None, notes or None
         full = full_ref(cwd, branch)
         if full != "refs/heads/" + branch or git(cwd, "symbolic-ref", "--quiet", "HEAD") != full:
             raise Refused("%s is not the branch checked out here" % branch)
-        if git(cwd, "rev-parse", "--verify", "-q", full) != parent:
+        parent_now = git(cwd, "rev-parse", "--verify", "-q", full)
+        if not same_id(parent, parent_now):
             raise Refused("%s is not at %s now" % (branch, parent[:12]))
-        if git(cwd, "write-tree") != tree:
+        tree_now = git(cwd, "write-tree")
+        if not same_id(tree, tree_now):
             raise Refused("the staged files are not the tree %s the question names" % tree[:12])
-        nxt = {"ref": full, "tree": tree, "parent": parent}
+        nxt = {"ref": full, "tree": tree_now, "parent": parent_now}  # item 51: the full ids, read at the click
+        if notes and notes.startswith("run/"):  # item 51 (D-01): the notes file named, hashed now
+            notes_file, notes = notes, run_file_sha256(root, task, notes)
         if tag:  # item 49: a new tag, made on the new commit after the click, pushed with the branch
             if tag.endswith(".lock") or ".." in tag or git(cwd, "check-ref-format", "refs/tags/" + tag) is None:
                 raise Refused("%s is not a tag name git takes" % tag)
@@ -896,9 +912,10 @@ def push_pass(root, cwd, question):
             raise Refused("%s is not exactly one branch or tag here" % name)
         if full in refs:
             raise Refused("%s is named twice" % name)
-        if git(cwd, "rev-parse", "--verify", "-q", full) != sha:
+        sha_now = git(cwd, "rev-parse", "--verify", "-q", full)
+        if not same_id(sha, sha_now):
             raise Refused("%s is not at %s now" % (name, sha[:12]))
-        refs[full] = sha
+        refs[full] = sha_now  # item 51: the full id, read at the click
         names.append(name)
     urls = git(cwd, "remote", "get-url", "--push", "--all", remote)
     if not urls:
@@ -948,9 +965,11 @@ def push_pass(root, cwd, question):
     # printed without a user:token@ part (review round 3): DECISIONS.md and the note must not carry credentials
     to = ", ".join(re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@", r"\1", u) for u in urls.splitlines())
     if nxt and tag:
-        rel = (" Then run exactly `gh release create %s --verify-tag --notes-file FILE` (FILE: the notes file whose "
-               "sha256 is %s), from the project's root, as its own command: the guard lets that one release through "
-               "once, without a second ask." % (tag, notes[:12])) if notes else ""
+        what = ("%s, whose sha256 is %s" % (task_path(task, notes_file), notes[:12]) if notes_file
+                else "the notes file whose sha256 is %s" % notes[:12]) if notes else ""
+        rel = (" Then run exactly `gh release create %s --verify-tag --notes-file FILE` (FILE: %s), from the "
+               "project's root, as its own command: the guard lets that one release through once, without a second "
+               "ask." % (tag, what)) if notes else ""
         gate_line(root, task, "commit+push: \"%s\" for one commit of tree %s on %s, the tag %s on it, then `%s` to %s%s "
                   "(the owner's Push answer, recorded by the hook; one push%s, %d minutes)"
                   % (PUSH_LABEL, nxt["tree"][:12], nxt["parent"][:12], tag, cmd, to,
@@ -1011,14 +1030,56 @@ def file_sha256(path):
     return h.hexdigest()
 
 
+def same_id(given, now):
+    """item 51 (D-01): a git id the question names (GIT_ID: in full, or its first 12 characters) is the id read
+    now."""
+    return isinstance(now, str) and now.startswith(given)
+
+
+def task_path(task, rel):
+    """A path in the task's folder, from the project's root."""
+    return "/".join((".claude", "devproc", "tasks", task, rel))
+
+
+def run_file_sha256(root, task, rel):
+    """item 51 (D-01): the sha256 of the file a question names as run/<path>: a regular file in the open task's run/
+    folder, no link on the way, at most 2 MiB, read at the click. Raises Refused."""
+    # rel is RUN_FILE: run/ and a name. The path is built from the project's real root without resolving anything
+    # below it, so the realpath compare refuses "..", "." and a link anywhere from .claude/ down, run/ itself
+    # included (review round 1)
+    path = os.path.join(os.path.realpath(root), ".claude", "devproc", "tasks", task, *rel.split("/"))
+    if os.path.realpath(path) != path:
+        raise Refused("%s is not a file in the task's run/ folder" % rel)
+    # opened without following a link and without blocking on a FIFO; the checks read the open file (review round 1)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise Refused("%s is not a file in the task's run/ folder" % rel)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > RUN_FILE_MAX:
+            raise Refused("%s is not a regular file of at most 2 MiB" % rel)
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as f:
+        h = hashlib.sha256()
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def post_pass(root, question, label=POST_LABEL):
     """Record the owner's Post click as a one-time pass for exactly the tracker post the question's line names
     (the item id and the file's sha256); returns the note for the agent. Raises Refused."""
     task = open_task(root)
     lines = POST_LINE.findall(question)
     if len(lines) != 1:
-        raise Refused("the Post question must carry exactly one line `devproc post: <id> sha256=<the file's sha256>`")
-    item, sha = lines[0]
+        raise Refused("the Post question must carry exactly one line `devproc post: <id> sha256=<the file's sha256>` "
+                      "or `devproc post: <id> file=run/<path>`")
+    item, sha, rel = lines[0]
+    if rel:  # item 51 (D-01): the file named in the task's run/ folder, hashed now
+        sha = run_file_sha256(root, task, rel)
     config = os.path.join(root, ".claude", "devproc", "config.json")
     p = {"task": task, "id": item, "sha256": sha, "config": file_sha256(config), "at": now(),
          "expires": int(time.time()) + PASS_SECONDS, "question": hashlib.sha256(question.encode()).hexdigest()}
@@ -1037,9 +1098,10 @@ def post_pass(root, question, label=POST_LABEL):
              "set the task's Status line to closed (skill close, step 5); if the post fails, do not." if
              label == POST_CLOSE_LABEL else "")
     return ("devproc: post pass recorded for %s (file sha256 %s). From the project's root, run exactly `%s` (FILE: "
-            "the file whose sha256 that is) as its own command within %d minutes: the guard lets that one post "
-            "through once, without a second ask; tracker.py still scans the text and refuses a file that changed.%s"
-            % (item, sha[:12], cmd, PASS_SECONDS // 60, close))
+            "%s) as its own command within %d minutes: the guard lets that one post through once, without a second "
+            "ask; tracker.py still scans the text and refuses a file that changed.%s"
+            % (item, sha[:12], cmd, task_path(task, rel) if rel else "the file whose sha256 that is",
+               PASS_SECONDS // 60, close))
 
 
 def post_note(root, posts):
