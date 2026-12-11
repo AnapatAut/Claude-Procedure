@@ -16,6 +16,9 @@ set -euo pipefail
 REAL_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$(mktemp -d -t devproc-sweep-XXXXXX)"
 trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
+# item 55: Claude Code makes its own temp folder under $TMPDIR: keep it in $T (tests/release-checks.py found it)
+mkdir "$T/tmp"
+export TMPDIR="$T/tmp"
 cp -r "$REAL_SRC" "$T/src"
 SRC="$T/src"
 if git -C "$T" rev-parse --git-dir >/dev/null 2>&1; then

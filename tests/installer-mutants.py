@@ -546,6 +546,17 @@ def save_cache(key, scripts):
 USAGE = "usage: tests/installer-mutants.py [-j N] [--changed[=REF]] [--rerun-base] [M01 M14 ...]"
 
 
+def remove_tree(path):
+    """Item 55: the mutant copies hold read-only folders (the installer's snapshots): make every folder
+    writable first, else rmtree leaves them; any path still there afterwards is an error, never hidden."""
+    for d, dirs, _ in os.walk(path):
+        for x in dirs:
+            p = os.path.join(d, x)
+            if not os.path.islink(p):
+                os.chmod(p, os.lstat(p).st_mode & 0o7777 | 0o700)
+    shutil.rmtree(path)
+
+
 def main(argv):
     jobs, ref, rerun, picked = os.cpu_count() or 2, None, False, []
     it = iter(argv)
@@ -659,7 +670,11 @@ def main(argv):
     if survived:
         print("survived or unclear: %s (logs in %s)" % (" ".join(sorted(survived)), work))
         return 1
-    shutil.rmtree(work, ignore_errors=True)
+    try:
+        remove_tree(work)
+    except OSError as e:
+        print("the work folder %s could not be removed: %s" % (work, e))
+        return 1
     return 0
 
 

@@ -10,7 +10,34 @@
 set -euo pipefail
 REAL_SRC="${E2E_REAL_SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"  # E2E_REAL_SRC: set by tests/e2e-parallel.py
 T="$(mktemp -d -t devproc-e2e-XXXXXX)"
-trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
+# item 55: a run that stops early (E2E_FAIL_FAST, as under tests/installer-mutants.py) skips the kills of
+# its detached test processes (the lock checks' setsid sleeps): at exit, end every process that still
+# holds this run's mark, whatever session it moved to (the mark is this run's own temp dir)
+export DEVPROC_E2E_RUN="$T"
+end_own() { python3 -I -c '
+import os, signal, sys, time
+want, skip = ("DEVPROC_E2E_RUN=" + sys.argv[1]).encode(), {os.getpid(), int(sys.argv[2])}
+def holds(d):
+    try:
+        return want in open("/proc/%s/environ" % d, "rb").read().split(b"\0")
+    except OSError:
+        return False
+t0 = time.time()
+while True:  # TERM, then KILL after 5 s; wait until none is left (10 s), so rm finds nothing still writing
+    own = [int(d) for d in os.listdir("/proc") if d.isdigit() and int(d) not in skip and holds(d)]
+    if not own or time.time() - t0 > 10:
+        break
+    for p in own:
+        if holds(p):
+            try:
+                os.kill(p, signal.SIGTERM if time.time() - t0 < 5 else signal.SIGKILL)
+            except OSError:
+                pass
+    time.sleep(0.2)' "$T" "$$" || true; }
+trap 'end_own; chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
+# item 54: Claude Code makes its own temp folders under $TMPDIR (one per working folder): keep them in $T
+mkdir "$T/tmp"
+export TMPDIR="$T/tmp"
 # run against a throwaway copy, so the upgrade test can change the version
 cp -r "$REAL_SRC" "$T/src"
 SRC="$T/src"
