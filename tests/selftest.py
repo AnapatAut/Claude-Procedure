@@ -1715,6 +1715,43 @@ def privacy_cli(tmp, pushed, untracked):
     dcases = [("decision times: %s" % k, ["--check-decisions", os.path.join(tmp, "decisions", k.replace(" ", "-")
                                                                             + ".md")], (1 if need else 0, need), None)
               for k, (_, _, need) in decs.items()]
+    # A-040 (item 33): a ruling with a full time that quotes a click the hook recorded later is red (the click
+    # `new_line` records "Go" at 10:50:00); one after it, one quoting no click, one with a date only or amended is not
+    early = "a ruling timed before the owner's click"
+    rulings = {"ruling before its click": ("- D-02 (2026-12-07T10:49:00+07:00): x. Owner's answer: \"Go\".", early),
+               "ruling answer line before": ("### D-02 (2026-12-07T10:49:00+07:00): x\n- Options: a\n"
+                                             "- Answer (quoted): \"Go\"", early),
+               "ruling after its click": ("- D-02 (2026-12-07T10:50:30+07:00): x. Owner's answer: \"Go\".", ""),
+               "ruling at its click": ("- D-02 (2026-12-07T10:50:00+07:00): x. Owner's answer: \"Go\".", ""),
+               "ruling quoting no click": ("- D-02 (2026-12-07T10:49:00+07:00): x. Owner's answer: \"Stop\".", ""),
+               "ruling date only": ("### D-02 (2026-12-07): x\n- Answer (quoted): \"Go\"", ""),
+               "ruling before, amended": ("- D-02 (2026-12-07T10:49:00+07:00): x. Owner's answer: \"Go\".", ""),
+               # review round 5: the other forms tasks use; an answer from the next entry or from a question's text
+               # is not the ruling's; a click of the label before the ruling is enough, a later one too
+               "ruling time outside brackets": ("- D-02 2026-12-07T10:49:00+07:00 (topic): \"Go\"", early),
+               "ruling Owner form": ("- D-02 (2026-12-07T10:49:00+07:00) Topic. Asked: x? Owner: \"Go\".", early),
+               "ruling next entry's answer": ("- D-02 (2026-12-07T10:49:00+07:00): x, no answer quoted\n"
+                                              "- D-03 (2026-12-07): y. Owner's answer: \"Go\".", ""),
+               "ruling indented answer": ("- D-02 (2026-12-07T10:49:00+07:00): x\n  Owner's answer: \"Go\".", early),
+               # review round 6: a line under a "- " head that is not indented is not the ruling's
+               "ruling, unindented line after": ("- D-02 (2026-12-07T10:49:00+07:00): x, no answer quoted\n"
+                                                 "Owner's answer: \"Go\".", ""),
+               "ruling, click text in a question": ("- D-02 (2026-12-07T10:49:00+07:00): x. Owner's answer: \"Stop\".",
+                                                     ""),
+               "ruling between two clicks": ("- D-02 (2026-12-07T10:51:00+07:00): x. Owner's answer: \"Go\".", "")}
+    for k, (ruling, need) in rulings.items():
+        text = (head % (good_row, pre)).replace("## Rulings\n\n", "## Rulings\n\n" + ruling + "\n", 1)
+        if k.endswith("in a question"):  # a later click whose question quotes "Stop" (" as its label would be
+            text += ("- 2026-12-07T10:55:00+07:00 Next: \"Go on\" (asked: Earlier: \"Stop\" (typed), go on?; the "
+                     "owner's answer, recorded by the hook)\n")
+        if k.endswith("two clicks"):  # the same label again, after the ruling
+            text += "- 2026-12-07T10:59:00+07:00 Next: \"Go\" (asked: Go again?; the owner's answer, recorded by the hook)\n"
+        if k.endswith("amended"):
+            at = 1 + next(i for i, ln in enumerate(text.splitlines()) if ln.startswith("- D-02"))
+            text += "- 2026-12-07T10:52:00+07:00 amends line %d: answered at 10:50%s" % (at, mk)
+        write(os.path.join(tmp, "decisions", k.replace(" ", "-").replace(",", "") + ".md"), text)
+        dcases.append(("decision times: %s" % k, ["--check-decisions", os.path.join(
+            tmp, "decisions", k.replace(" ", "-").replace(",", "") + ".md")], (1 if need else 0, need), None))
     write(os.path.join(tmp, "decisions", "no-gates.md"), "# Decisions: t\n\n## Rulings\n\n- 2026-12-06 x\n")
     dcases.append(("decision times: no Gates section", ["--check-decisions", os.path.join(tmp, "decisions",
                                                                                          "no-gates.md")], 0, None))
@@ -2132,6 +2169,94 @@ def run_cases(tmp, st):
     print("%s  %-26s want=a new hash got=%s" % ("ok " if ok else "BAD", "tree-state: an untracked name counts",
                                                "a new hash" if ok else "the same hash or a failure"))
     stop(ok)
+    # item 33 (D-02): the guard under test burns the switch of a parked task and sets that task's Mode line to
+    # step-gated, so a resumed task gets no lost-switch note; a line naming another mode is left as it is
+    # review round 2: a closed task, another task in CURRENT, a quoted Mode word; S-1 (D-03): a linked task folder,
+    # a link at the old temp name, a linked TASK.md and an oversized one are never written through
+    t9 = "2026-12-04-item-9-x"
+    auto = "- Mode: autonomous  (set by the owner's Mode answer at t)"
+
+    def read(p):
+        with open(p, encoding="utf-8") as f:
+            return f.read()
+
+    def linked_folder(dpk, tdir, tmk):
+        out = os.path.join(os.path.dirname(dpk), "outside-task")
+        os.rename(tdir, out)
+        os.symlink(out, tdir)
+        return os.path.join(out, "TASK.md")
+
+    def tmp_link(dpk, tdir, tmk):
+        victim = os.path.join(os.path.dirname(dpk), "victim.txt")
+        write(victim, "victim\n")
+        os.symlink(victim, tmk + ".tmp")
+        return victim
+
+    def linked_task_md(dpk, tdir, tmk):
+        real = os.path.join(os.path.dirname(dpk), "real-task.md")
+        os.rename(tmk, real)
+        os.symlink(real, tmk)
+        return real
+
+    def big_task_md(dpk, tdir, tmk):
+        write(tmk, read(tmk) + "x" * (1024 * 1024) + "\n")
+
+    def absolute_task(dpk, tdir, tmk):  # review round 3: a switch naming an absolute path as its task
+        out = os.path.join(os.path.dirname(dpk), "abs-task")
+        write(os.path.join(out, "TASK.md"), read(tmk))
+        write(os.path.join(dpk, "AUTONOMOUS"), json.dumps({"task": out, "by": "t", "at": "t"}))
+        return os.path.join(out, "TASK.md")
+
+    def mode_640(dpk, tdir, tmk):  # review round 3: the rewritten TASK.md keeps its mode
+        os.chmod(tmk, 0o640)
+    for i, (label, mode_line, switch, status, current, setup, judge) in enumerate((
+            ("park ends the Mode line", auto, "AUTONOMOUS", "parked 2026-12-04: x", t9, None,
+             lambda tmk, x: "- Mode: step-gated  (autonomous ended at " in read(tmk) and "- Status: parked" in read(tmk)),
+            ("park, unattended line kept", "- Mode: unattended  (set at t)", "AUTONOMOUS", "parked 2026-12-04: x", t9,
+             None, lambda tmk, x: "- Mode: unattended  (set at t)\n" in read(tmk)),
+            ("park ends an unattended line", "- Mode: unattended  (set at t)", "UNATTENDED", "parked 2026-12-04: x", t9,
+             None, lambda tmk, x: "- Mode: step-gated  (unattended ended at " in read(tmk)),
+            ("close ends the Mode line", auto, "AUTONOMOUS", "closed 2026-12-04T10:00:00+07:00 at abc", t9, None,
+             lambda tmk, x: "- Mode: step-gated  (autonomous ended at " in read(tmk)),
+            ("another task current: ends", auto, "AUTONOMOUS", "open", "2026-12-04-other", None,
+             lambda tmk, x: "- Mode: step-gated  (autonomous ended at " in read(tmk)),
+            ("a quoted Mode word: ends", "- Mode: `autonomous`.", "AUTONOMOUS", "parked 2026-12-04: x", t9, None,
+             lambda tmk, x: "- Mode: step-gated  (autonomous ended at " in read(tmk)),
+            ("S-1 linked task folder", auto, "AUTONOMOUS", "parked 2026-12-04: x", t9, linked_folder,
+             lambda tmk, x: auto in read(x)),
+            ("S-1 link at TASK.md.tmp", auto, "AUTONOMOUS", "parked 2026-12-04: x", t9, tmp_link,
+             lambda tmk, x: read(x) == "victim\n" and "- Mode: step-gated  (autonomous ended at " in read(tmk)),
+            ("S-1 linked TASK.md", auto, "AUTONOMOUS", "parked 2026-12-04: x", t9, linked_task_md,
+             lambda tmk, x: os.path.islink(tmk) and auto in read(x)),
+            ("S-1 TASK.md over 1 MiB", auto, "AUTONOMOUS", "parked 2026-12-04: x", t9, big_task_md,
+             lambda tmk, x: auto in read(tmk)),
+            ("S-1 an absolute task name", auto, "AUTONOMOUS", "parked 2026-12-04: x", t9, absolute_task,
+             lambda tmk, x: auto in read(x)),
+            ("the ended TASK.md keeps its mode", auto, "AUTONOMOUS", "parked 2026-12-04: x", t9, mode_640,
+             lambda tmk, x: os.stat(tmk).st_mode & 0o7777 == 0o640
+             and "- Mode: step-gated  (autonomous ended at " in read(tmk)))):
+        pk = os.path.join(tmp, "pk%d" % i)
+        sh("git", "init", "-q", pk)
+        dpk = os.path.join(pk, ".claude", "devproc")
+        write(os.path.join(dpk, "config.json"), "{}\n")
+        write(os.path.join(dpk, "CURRENT"), current + "\n")
+        if current != t9:
+            write(os.path.join(dpk, "tasks", current, "TASK.md"), "# Task: o\n- Status: open\n")
+        tdir = os.path.join(dpk, "tasks", t9)
+        tmk = os.path.join(tdir, "TASK.md")
+        write(tmk, "# Task: t\n%s\n- Status: %s\n" % (mode_line, status))
+        write(os.path.join(dpk, switch), json.dumps({"task": t9, "branch": "item-9-x", "by": "t", "at": "t"}))
+        x = setup(dpk, tdir, tmk) if setup else None
+        run_guard(bash("git status", pk))
+        try:
+            ok = not os.path.exists(os.path.join(dpk, switch)) and bool(judge(tmk, x))
+        except OSError as e:  # a red case, never the test's own crash
+            ok = False
+            print("     %s: %s" % (label, e))
+        bad += not ok
+        extra += 1
+        print("%s  %-30s %s" % ("ok " if ok else "BAD", label, "as wanted" if ok else "not as wanted"))
+        stop(ok)
     for label, args, want, inp in privacy_cli(tmp, two, untracked):
         want, need = want if isinstance(want, tuple) else (want, "")  # need: a text the output must hold
         r = subprocess.run([sys.executable, "-I", GUARD] + args, capture_output=True, text=True,

@@ -66,6 +66,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 LABEL = "Unattended (devproc)"
@@ -226,12 +227,7 @@ def switch_on(root, by, cwd=None):
     m = {"task": task, "branch": branch, "repo": os.path.realpath(common), "pushurl": urls[0],
          "ghrepo": "%s/%s" % g.groups() if g else None, "fingerprint": fingerprint(cwd), "by": by,
          "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
-    path = os.path.join(root, MANDATE)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(m, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
+    write_json(os.path.join(root, MANDATE), m)  # S-1 (D-03)
     return m
 
 
@@ -349,8 +345,7 @@ def push_checks(cwd, m):
 
 def range_text(root, task):
     try:
-        with open(task_file(root, task), encoding="utf-8") as f:
-            m = RANGE_LINE.search(f.read())
+        m = RANGE_LINE.search(read_task(root, task))  # S-1 (round 3): no link followed
     except OSError:
         return ""
     return (m.group(1) or "").strip() if m else ""
@@ -578,6 +573,9 @@ def mode_status(root):
                      % (p.get("at"), p.get("previous"), p.get("reason")))
     elif p is not None:
         remove(root, PAUSED)
+    lost = lost_switch(root, task) if task else None
+    if lost:  # item 33 (D-01)
+        lines.append("mode lost: " + lost_text(task, *lost))
     return "\n".join(lines)
 
 
@@ -589,16 +587,118 @@ def remove(root, rel):
         return False
 
 
+def safe_task_path(root, task, name):
+    """S-1 (item 33, D-03): a file in the task's folder, for reading or writing. OSError when `tasks/` or the task's
+    folder is a link or leads out of the real .claude/devproc/tasks; a link at the file itself is refused where it is
+    opened (O_NOFOLLOW): the hook never writes, or copies into TASK.md, through a link an agent planted."""
+    dp = os.path.join(root, ".claude", "devproc")
+    tdir = os.path.join(dp, "tasks", task)
+    if os.path.realpath(tdir) != os.path.join(os.path.realpath(dp), "tasks", task):
+        raise OSError("the folder of task %s is a link or leads out of .claude/devproc/tasks" % task)
+    # a link at the file itself: every read and append opens it with O_NOFOLLOW (review round 3), a write replaces it
+    return os.path.join(tdir, name)
+
+
 def task_file(root, task):
-    return os.path.join(root, ".claude", "devproc", "tasks", task, "TASK.md")
+    return safe_task_path(root, task, "TASK.md")
+
+
+def read_task(root, task):
+    """S-1 (review round 3 of item 33): TASK.md's text, read without following a link, also one swapped in after
+    safe_task_path's check: OSError for a link or anything but a regular file."""
+    fd = os.open(task_file(root, task), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("TASK.md is not a regular file")
+        f = os.fdopen(fd, encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+    with f:
+        return f.read()
+
+
+def file_mode(path):
+    """The mode a rewritten file keeps (review round 3 of item 33): the old file's, or for a new file (or a link
+    there) what a plain open gives, 0666 less the umask."""
+    try:
+        st = os.lstat(path)
+        if stat.S_ISREG(st.st_mode):
+            return stat.S_IMODE(st.st_mode)
+    except OSError:
+        pass
+    mask = os.umask(0o022)
+    os.umask(mask)
+    return 0o666 & ~mask
+
+
+def write_file(path, text):
+    """S-1 (item 33, D-03): write a file whole through a new temp file in its folder, renamed over it: the temp file
+    is made new (never a name an agent could plant a link at), and a link at the path itself is replaced, never
+    followed. The temp name ends like the installer's own temp files. The file keeps its mode (round 3)."""
+    mode = file_mode(path)
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".devproc-tmp",
+                               dir=os.path.dirname(path))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def write_json(path, data):
+    write_file(path, json.dumps(data, indent=2) + "\n")
+
+
+def switched_mode(root, task):
+    """The task's mode as its switch files give it: unattended, autonomous or step-gated."""
+    for name, rel in (("unattended", MANDATE), ("autonomous", AUTONOMOUS)):
+        m = read_json(os.path.join(root, rel))
+        if m is not None and m.get("task") == task:
+            return name
+    return "step-gated"
+
+
+def lost_switch(root, task):
+    """item 33 (D-01): (the mode TASK.md's Mode line names, the mode the switch files give) when the line names
+    autonomous or unattended and no switch file of the task backs it (a switch file lost, such as one a test run
+    deleted); None when they agree or TASK.md cannot be read."""
+    try:
+        m = MODE_LINE.search(read_task(root, task))  # S-1 (round 3): no link followed
+    except (OSError, ValueError):
+        return None
+    words = m.group(0)[len(m.group(1)):].split() if m else []
+    # set_mode_line writes it lowercase and bare; an owner may write `autonomous`, **Autonomous** or autonomous.
+    said = words[0].strip("`*_.,;:").lower() if words else ""
+    if said not in ("autonomous", "unattended"):
+        return None
+    now_mode = switched_mode(root, task)
+    return None if now_mode == said else (said, now_mode)
+
+
+LINE_WARN = (" TASK.md's Mode line of task %s could not be written: set it to `- Mode: %s` by hand, or the Stop hook "
+             "will report a lost switch.")
+
+
+def lost_text(task, said, now_mode):
+    return ("TASK.md of task %s says %s, but the switch files do not match: devproc runs it %s now. Do not work as if it "
+            "were %s. Tell the owner, answer the owner's open questions first, then ask the Mode question once "
+            "(\"%s\" first and marked Recommended), saying the switch was lost and why if known; only the owner's "
+            "pick switches it back (item 33)." % (task, said, now_mode, said,
+                                                  next(k for k, v in LABELS.items() if v == said)))
 
 
 def set_mode_line(root, task, text):
     """Set TASK.md's `- Mode:` line (added under Profile when missing). Returns False when TASK.md cannot be written."""
-    path = task_file(root, task)
     try:
-        with open(path, encoding="utf-8") as f:
-            s = f.read()
+        path = task_file(root, task)  # S-1 (D-03): OSError for a linked folder or TASK.md
+        s = read_task(root, task)  # S-1 (round 3): a link swapped in after the check is not followed either
         if MODE_LINE.search(s):
             s = MODE_LINE.sub(lambda m: m.group(1) + text, s, count=1)
         else:  # under Profile, else under Status, else under the title
@@ -606,10 +706,7 @@ def set_mode_line(root, task, text):
                 if re.search(anchor, s):
                     s = re.sub(anchor, lambda m: m.group(1) + "- Mode: " + text + "\n", s, count=1)
                     break
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(s)
-        os.replace(tmp, path)
+        write_file(path, s)  # S-1 (D-03)
         return True
     except OSError:
         return False
@@ -617,8 +714,7 @@ def set_mode_line(root, task, text):
 
 def range_set(root, task):
     try:
-        with open(task_file(root, task), encoding="utf-8") as f:
-            m = RANGE_LINE.search(f.read())
+        m = RANGE_LINE.search(read_task(root, task))  # S-1 (round 3): no link followed
     except OSError:
         return False
     return bool(m and m.group(1) and m.group(1).strip())
@@ -633,8 +729,7 @@ def range_elsewhere(root, task):
     with a value in a form RANGE_LINE does not read; None when there is none. A fenced example counts too: a switch
     refused by mistake is the safe side (review round 3)."""
     try:
-        with open(task_file(root, task), encoding="utf-8") as f:
-            lines = f.read().splitlines()
+        lines = read_task(root, task).splitlines()  # S-1 (round 3): no link followed
     except OSError:
         return None
     inside = False
@@ -651,8 +746,7 @@ def set_range(root, task, text):
     """Set the mandate's `- Range:` line in TASK.md to the owner's Mandate answer (added under the Mandate heading,
     or as a new Mandate section, when missing). Returns the old value ("" when none); raises OSError."""
     path = task_file(root, task)
-    with open(path, encoding="utf-8") as f:
-        s = f.read()
+    s = read_task(root, task)  # S-1 (round 3): no link followed
     old = RANGE_LINE.search(s)
     if old:
         s = RANGE_SUB.sub(lambda m: m.group(1).rstrip(" \t") + (" " + text if text else ""), s, count=1)
@@ -660,10 +754,7 @@ def set_range(root, task, text):
         s = re.sub(r"(?m)^(##[ \t]+Mandate[^\n]*\n)", lambda m: m.group(1) + "- Range: " + text + "\n", s, count=1)
     else:
         s = s.rstrip("\n") + "\n\n## Mandate (autonomous and unattended runs only)\n- Range: " + text + "\n"
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(s)
-    os.replace(tmp, path)
+    write_file(path, s)  # S-1 (D-03)
     return (old.group(1) or "").strip() if old else ""
 
 
@@ -708,16 +799,17 @@ WRITTEN = []  # the gate lines this process wrote: the hook records a click only
 def gate_line(root, task, text):
     """Append a gate line to the task's DECISIONS.md (best effort: the switch files are what counts). The time is
     the clock's, never typed (item 43, rule M-06)."""
-    path = os.path.join(root, ".claude", "devproc", "tasks", task, "DECISIONS.md")
     try:
-        with open(path, "a+", encoding="utf-8") as f:
-            f.seek(0, os.SEEK_END)
-            ends_open = False
-            if f.tell():  # a file that does not end with a newline: start a line of its own
-                with open(path, "rb") as r:
-                    r.seek(-1, os.SEEK_END)
-                    ends_open = r.read(1) != b"\n"
-            f.write("%s- %s %s\n" % ("\n" if ends_open else "", now(), " ".join(text.split())))
+        path = safe_task_path(root, task, "DECISIONS.md")  # S-1 (D-03): no linked folder or file
+        # opened without following a link, appended through that one descriptor
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        try:
+            st = os.fstat(fd)
+            # a file that does not end with a newline: start a line of its own
+            ends_open = st.st_size > 0 and os.pread(fd, 1, st.st_size - 1) != b"\n"
+            os.write(fd, ("%s- %s %s\n" % ("\n" if ends_open else "", now(), " ".join(text.split()))).encode("utf-8"))
+        finally:
+            os.close(fd)
         WRITTEN.append(text)
     except OSError:
         pass
@@ -782,6 +874,12 @@ def set_mode(root, mode, cwd, by):
     """Switch the current, open task to mode (step-gated, autonomous, unattended); returns the note for the agent.
     Raises Refused."""
     task = open_task(root)
+    if mode != "step-gated":  # S-1 (review round 4): no switch on a TASK.md the hook may not read (a link, a pipe)
+        try:
+            read_task(root, task)
+        except OSError as e:
+            raise Refused("TASK.md of task %s cannot be read safely (%s): it must be a regular file in the task's own "
+                          "folder, not a link" % (task, e.strerror or e))
     if mode == "autonomous" and not range_set(root, task):
         raise Refused("TASK.md's mandate has no Range yet: ask the Mode question again, alone (the whole task) or "
                       "together with a Mandate question (header Mandate) in the same prompt")
@@ -789,18 +887,15 @@ def set_mode(root, mode, cwd, by):
         m = switch_on(root, by, cwd)
         remove(root, AUTONOMOUS)
     elif mode == "autonomous":
-        path = os.path.join(root, AUTONOMOUS)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"task": task, "by": by, "at": now()}, f, indent=2)
-            f.write("\n")
-        os.replace(tmp, path)
+        write_json(os.path.join(root, AUTONOMOUS), {"task": task, "by": by, "at": now()})  # S-1 (D-03)
         remove(root, MANDATE)
     else:
         remove(root, MANDATE)
         remove(root, AUTONOMOUS)
     remove(root, PAUSED)
-    set_mode_line(root, task, "%s  (set by the owner's Mode answer at %s)" % (mode, now()))
+    # review round 1 of item 33: a Mode line that could not be written would make the Stop hook report a lost switch
+    warn = "" if set_mode_line(root, task, "%s  (set by the owner's Mode answer at %s)" % (mode, now())) else (
+        LINE_WARN % (task, mode))
     gate_line(root, task, "mode: \"%s\" (the owner's Mode answer, recorded by the hook)"
               % next(k for k, v in LABELS.items() if v == mode))
     if mode == "unattended":
@@ -813,13 +908,13 @@ def set_mode(root, mode, cwd, by):
                 "N] when the mandate's Range names merge and release): one ask to the owner; everything "
                 "else asks as before, and leaks are still denied. Changing git's config or hooks ends the mandate. If "
                 "something feels wrong, run `devproc pause \"<reason>\"` and tell the owner. The owner changes the mode "
-                "with /devproc:mode." % (m["task"], m["branch"], m["branch"]))
+                "with /devproc:mode." % (m["task"], m["branch"], m["branch"])) + warn
     if mode == "autonomous":
         return ("devproc: autonomous mode is on for task %s, under the mandate in TASK.md: the step gates it covers are "
                 "not asked; questions, decisions and the stop list still ask. If something feels wrong, run "
                 "`devproc pause \"<reason>\"` and tell the owner. The owner changes the mode with /devproc:mode."
-                % task)
-    return "devproc: task %s is step-gated: every step, question and decision asks the owner." % task
+                % task) + warn
+    return "devproc: task %s is step-gated: every step, question and decision asks the owner." % task + warn
 
 
 def pause(root, reason):
@@ -827,30 +922,30 @@ def pause(root, reason):
     if not reason.strip():
         raise Refused("give the reason: devproc pause \"<reason>\"")
     task = open_task(root)
-    previous = None
-    for name, rel in (("unattended", MANDATE), ("autonomous", AUTONOMOUS)):
-        m = read_json(os.path.join(root, rel))
-        if m is not None and m.get("task") == task:  # a file left from another task is not this task's mode
-            previous = name
-            break
-    if previous is None:
+    previous = switched_mode(root, task)  # a file left from another task is not this task's mode
+    previous = None if previous == "step-gated" else previous
+    lost = lost_switch(root, task)
+    from_lost = previous is None and lost is not None
+    if from_lost:  # item 33 (D-01): the switch is gone, TASK.md still names the mode: record that
+        # mode as the previous one, so the Mode question offers it first, and set the Mode line to what runs
+        previous = lost[0]
+        reason = "the %s switch file was lost (TASK.md still said %s); %s" % (previous, previous, reason)
+    elif previous is None:
         return "devproc: task %s is already step-gated; nothing to pause" % task
     remove(root, MANDATE)
     remove(root, AUTONOMOUS)
-    path = os.path.join(root, PAUSED)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump({"task": task, "previous": previous, "reason": " ".join(reason.split())[:500], "at": now()}, f,
-                  indent=2)
-        f.write("\n")
-    os.replace(path + ".tmp", path)
-    set_mode_line(root, task, "step-gated  (paused by the agent at %s, was %s)" % (now(), previous))
+    write_json(os.path.join(root, PAUSED), {"task": task, "previous": previous,  # S-1 (D-03)
+                                            "reason": " ".join(reason.split())[:500], "at": now()})
+    warn = "" if set_mode_line(root, task, "step-gated  (paused by the agent at %s, was %s)" % (now(), previous)) else (
+        LINE_WARN % (task, "step-gated"))
     gate_line(root, task, "paused by the agent (was %s): %s (written by the agent: devproc pause)"
               % (previous, " ".join(reason.split())[:500]))
-    return ("devproc: task %s paused: %s mode is off, every step now asks the owner. Tell the owner why. Once the "
+    return ("devproc: task %s paused: %s mode is off%s, every step now asks the owner. Tell the owner why. Once the "
             "issue is settled, ask the Mode question once (header Mode, the three labels, \"%s\" first and marked "
             "Recommended; \"Step-gated (devproc)\" means stay step-gated); "
-            "only the owner's pick switches it back." % (task, previous,
-                                                         next(k for k, v in LABELS.items() if v == previous)))
+            "only the owner's pick switches it back.%s" % (
+                task, previous, " (its switch file was already lost: TASK.md's Mode line now says so)"
+                if from_lost else "", next(k for k, v in LABELS.items() if v == previous), warn))
 
 
 def full_ref(cwd, name):
@@ -946,17 +1041,10 @@ def push_pass(root, cwd, question):
         r = {"task": task, "repo": p["repo"], "remote": remote, "tag": tag, "notes": notes, "tree": nxt["tree"],
              "parent": nxt["parent"], "fingerprint": p["fingerprint"], "at": p["at"], "expires": p["expires"],
              "question": p["question"]}
-        rpath = os.path.join(root, RELEASEPASS)
-        with open(rpath + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(r, f, indent=2)
-            f.write("\n")
-        os.replace(rpath + ".tmp", rpath)
+        write_json(os.path.join(root, RELEASEPASS), r)  # S-1 (D-03)
     path = os.path.join(root, PUSHPASS)
     try:
-        with open(path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(p, f, indent=2)
-            f.write("\n")
-        os.replace(path + ".tmp", path)
+        write_json(path, p)  # S-1 (D-03)
     except OSError:
         if notes:
             remove(root, RELEASEPASS)  # no release pass without its push pass; if this fails too, the error says so
@@ -1083,11 +1171,7 @@ def post_pass(root, question, label=POST_LABEL):
     config = os.path.join(root, ".claude", "devproc", "config.json")
     p = {"task": task, "id": item, "sha256": sha, "config": file_sha256(config), "at": now(),
          "expires": int(time.time()) + PASS_SECONDS, "question": hashlib.sha256(question.encode()).hexdigest()}
-    path = os.path.join(root, POSTPASS)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(p, f, indent=2)
-        f.write("\n")
-    os.replace(path + ".tmp", path)
+    write_json(os.path.join(root, POSTPASS), p)  # S-1 (D-03)
     tracker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tracker.py")
     cmd = "python3 -I %s post %s FILE --sha256 %s" % (shlex.quote(tracker), item, sha)
     gate_line(root, task, "post: \"%s\" for %s, file sha256 %s (the owner's Post answer, recorded by the hook; one "
@@ -1331,16 +1415,21 @@ def stop_check(raw):
         return 0
     if not isinstance(ev, dict) or ev.get("hook_event_name") != "Stop" or ev.get("stop_hook_active") is not False:
         return 0
-    if ev.get("background_tasks"):
-        return 0
-    if owner_command(ev.get("last_assistant_message")):
-        return 0
     try:
         root = devproc_root(ev.get("cwd") or os.getcwd())
         if root is None:
             return 0
         task = open_task(root)
     except (Refused, OSError, ValueError, subprocess.SubprocessError):  # ValueError: a file that is not UTF-8
+        return 0
+    lost = lost_switch(root, task)
+    if lost:  # item 33 (D-01): every turn's end while TASK.md and the switch files disagree, whatever the turn did
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext":
+                                                 "devproc (Stop hook): " + lost_text(task, *lost)}}))
+        return 0
+    if ev.get("background_tasks"):
+        return 0
+    if owner_command(ev.get("last_assistant_message")):
         return 0
     u = read_json(os.path.join(root, MANDATE))
     if u is not None and u.get("task") == task:

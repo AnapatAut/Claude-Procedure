@@ -146,6 +146,7 @@ MODE_MUST = [
     ("decision", "the date-time `date -Iseconds` prints in the same step", "decision: Expected dates from the clock"),
     ("verify", "--check-decisions <task's DECISIONS.md>", "verify runs the decision-time check"),
     ("verify", "recorded as the check `decision-times`", "verify records decision-times"),
+    ("verify", "must not be timed before the hook's line for that click", "verify: a ruling timed before its click (A-040)"),
     ("rule30", "Times are never typed", "rule 30: times never typed"),
     ("guide", '`devproc gate "<text>"`', "the guide names devproc gate"),
     # item 44: a Mode click alone means the whole task (D-01 keeps a Range, D-02 never merge or release); a short
@@ -185,6 +186,14 @@ MODE_MUST = [
     ("rule", "a release is one Push click (commit, tag, push and the GitHub release)", "the rule: a release in one click"),
     ("guide", "add `tag=v<X> notes=run/<notes file>` to the line", "the guide: the release click"),
     ("guide", "`Post and close (devproc)` (post, then mark the task closed", "the guide: post and close"),
+    # item 33 (D-01): a lost mode switch is said, and the agent stops working as if the mode were on
+    ("rule", "A lost switch (TASK.md's `Mode:` line names autonomous or unattended, but the switch file is gone",
+     "the rule: a lost switch"),
+    ("rule", "answer the owner's open questions first, then ask the Mode question once, the lost mode first",
+     "the rule: after a lost switch"),
+    ("guide", "a `mode lost:` line when TASK.md's `Mode:` line names a mode whose switch file is gone",
+     "the guide: status says a lost switch"),
+    ("guide", "With a lost switch it records the lost mode as the previous one", "the guide: pause with a lost switch"),
     # item 51 (D-01): shorter owner prompts: an all-green CHECKS line, 12-character ids, files named in run/
     ("decision", "the CHECKS line says so in words and names what ran (`CHECKS: all green", "decision: all green"),
     ("decision", "numbers only for a check that is red or did not run", "decision: numbers only when red"),

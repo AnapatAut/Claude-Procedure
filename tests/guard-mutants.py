@@ -230,7 +230,8 @@ MUTANTS = [
     ("stale mandate kept between calls", "        if dp:\n            burn_stale_mandate(dp)\n", "        if False:\n            burn_stale_mandate(dp)\n"),
     ("closed task's mandate not stale", '            or (st is not None and st.group(1).lower() != "open"))\n', "            )\n"),
     ("another task's mandate not stale", "    return (not isinstance(m, dict) or not name or m.get(\"task\") != name\n", "    return (not isinstance(m, dict) or not name\n"),
-    ("any mandate burned", "        if mandate_stale(dp, name):\n            try:", "        if True:\n            try:"),
+    ("any mandate burned", "        if mandate_stale(dp, name):\n            try:  # item 33 (D-02)",
+     "        if True:\n            try:  # item 33 (D-02)"),
     ("mandate repo not pinned", "        if not m.get(\"repo\") or m.get(\"repo\") != os.path.realpath(lines[1]):\n            return None\n", ""),
     ("deploy branch mandate accepted", "MANDATE_REFUSED_BRANCHES = (\"main\", \"master\", \"develop\",", "MANDATE_REFUSED_BRANCHES = (\"main\", \"master\", \"x-develop\","),
     ('push leak not scanned', '        if hits:\n            return ("deny", "devproc (P8): push blocked. leak scan', '        if False:\n            return ("deny", "devproc (P8): push blocked. leak scan'),
@@ -616,6 +617,45 @@ MUTANTS = [
      '            or (pass_git(cwd, "rev-list", "--parents", "-n", "1", sha) or "").split() != [sha, p.get("parent")]):',
      '            ):'),
     ('49 release: not deleted on use', '        os.remove(path)  # once (release)', '        pass  # once (release)'),
+    # item 33 (D-02): a burnt mode switch ends its task's Mode line
+    # A-040 (item 33): a ruling timed before the click it quotes
+    ('A-040: rulings not checked', '    problems.extend(ruling_before_click(lines, amended, os.path.basename(path)))\n',
+     ''),
+    ('A-040: a ruling at any time passes', '        if times and min(times) > t:', '        if False:'),
+    ('A-040: an amended ruling still red', '        if not h or n in amended:', '        if not h:'),
+    ('A-040: the answer on its own line not read', '        while a is None and k < len(lines)',
+     '        while False and k < len(lines)'),
+    ('A-040: a click of another label counts', '        times = [c for c, label in clicks if label == a.group(1)]',
+     '        times = [c for c, label in clicks]'),
+    # review round 5
+    ('A-040: the latest click counts, not the earliest', '        if times and min(times) > t:', '        if times and max(times) > t:'),
+    ('A-040: a "- " ruling reads the next entry\'s answer', '            if (h.group(1) == "-" and not nxt[:1].isspace()) or ',
+     '            if '),
+    ('A-040: a quoted text in the question counts as a click',
+     'GATE_CLICK = re.compile(r"^- (%s) [^\\"\\n]*?: (?:typed: )?', 'GATE_CLICK = re.compile(r"^- (%s) .*: (?:typed: )?'),
+    ('A-040: the "Owner:" and "(topic): " answers not read', '(?:Answer \\(quoted\\)|Owner\'s answer|Owner|\\)): ',
+     '(?:Answer \\(quoted\\)|Owner\'s answer): '),
+    ('A-040: a head with the time outside brackets not read', 'RULING_HEAD = re.compile(r"^(###|-) D-\\d+ \\(?(%s)\\)?"',
+     'RULING_HEAD = re.compile(r"^(###|-) D-\\d+ \\((%s)\\)"'),
+    ('33 burn: the Mode line left as it was', '                end_mode_line(dp, name)\n', '                pass\n'),
+    ('33 burn: a line of another mode ended too', '        if not words or words[0].strip("`*_.,;:").lower() != mode:',
+     '        if not words:'),
+    ('33 burn: a quoted Mode word not read', 'words[0].strip("`*_.,;:").lower() != mode', 'words[0].lower() != mode'),
+    # S-1 (review round 2 of item 33, D-03): no write through a link, out of tasks/, or into a planted temp name
+    ('33 S-1: a linked task folder written', '        if os.path.realpath(tdir) != os.path.join(os.path.realpath(dp), '
+     '"tasks", task):\n            return\n', ''),
+    ('33 S-1: a linked TASK.md read and replaced',
+     '        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)\n        try:\n            # before fdopen',
+     '        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)\n        try:\n            # before fdopen'),
+    ('33 S-1: a TASK.md of any size read', '            if st.st_size > 1024 * 1024:', '            if False:'),
+    ('33 S-1: an absolute task name read as a path', ' or not task or "/" in task:\n            return',
+     ' or not task:\n            return'),
+    ('33: the rewritten TASK.md made 0600', '            os.fchmod(fd, stat.S_IMODE(st.st_mode))  # round 3', '            pass  # round 3'),
+    ('33 S-1: the temp file at a fixed name, a link there followed',
+     '        fd, tmp = tempfile.mkstemp(prefix=".TASK.md.", suffix=".devproc-tmp", dir=tdir)',
+     '        tmp = path + ".tmp"\n        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)'),
+    ('33 burn: the switch read for the wrong mode', 'MODE_SWITCHES = {"UNATTENDED": "unattended", "AUTONOMOUS": "autonomous"}',
+     'MODE_SWITCHES = {"UNATTENDED": "autonomous", "AUTONOMOUS": "unattended"}'),
 ]
 
 
@@ -928,6 +968,13 @@ def main(argv):
         print("--changed since %s: %d of %d mutant(s)" % (ref, len(picked), len(MUTANTS)), flush=True)
     if not picked:
         return 0
+    # M-20, A-038 (item 33): every picked defect's text occurs exactly once, checked before anything runs
+    missing = [(m[0], src.count(m[1])) for m in picked if src.count(m[1]) != 1]
+    if missing:
+        for label, k in missing:
+            print("BAD  %-40s broken: the change does not apply (found %d times)" % (label, k))
+        print("guard mutants: not run, %d planted defect(s) do not apply" % len(missing))
+        return 1
     index = {tuple(m): i for i, m in enumerate(MUTANTS, 1)}
     try:  # item 45: the last run's catching cases (a bad or missing file: no hints)
         with open(HINTS_FILE, encoding="utf-8") as f:

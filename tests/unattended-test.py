@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -67,22 +68,23 @@ MUTANTS = [
      "    else:\n        pass\n"),
     ("unattended keeps autonomous", "        m = switch_on(root, by, cwd)\n        remove(root, AUTONOMOUS)\n",
      "        m = switch_on(root, by, cwd)\n"),
-    ("pause keeps the switch", "    remove(root, MANDATE)\n    remove(root, AUTONOMOUS)\n    path = os.path.join(root, PAUSED)",
-     "    path = os.path.join(root, PAUSED)"),
+    ("pause keeps the switch", "    remove(root, MANDATE)\n    remove(root, AUTONOMOUS)\n    write_json(os.path.join(root, PAUSED)",
+     "    write_json(os.path.join(root, PAUSED)"),
     ("pause without a reason", "    if not reason.strip():\n        raise Refused", "    if False:\n        raise Refused"),
-    ("pause forgets the previous mode", '"previous": previous, "reason"', '"previous": None, "reason"'),
-    ("restore keeps the pause record", "    remove(root, PAUSED)\n    set_mode_line(", "    set_mode_line("),
+    ("pause forgets the previous mode", '"previous": previous,  # S-1 (D-03)', '"previous": None,  # S-1 (D-03)'),
+    ("restore keeps the pause record", "    remove(root, PAUSED)\n    # review round 1 of item 33: a Mode line",
+     "    # review round 1 of item 33: a Mode line"),
     ("on/off still accepted", 'argv[0] not in ("status", "pause", "push", "pr", "ship", "gate")',
      'argv[0] not in ("status", "pause", "push", "pr", "ship", "gate", "on", "off")'),
-    ("Mode line not set", '    set_mode_line(root, task, "%s  (set by the owner\'s Mode answer at %s)" % (mode, now()))\n',
-     "    pass\n"),
+    ("Mode line not set",
+     '    warn = "" if set_mode_line(root, task, "%s  (set by the owner\'s Mode answer at %s)" % (mode, now())) else (',
+     '    warn = "" if True else ('),
     ("two Mode answers accepted", "    elif len(picked) != 1 or len(given) != 1:", "    elif not picked:"),
     ("Recommended mark not stripped", 'return LABELS.get(re.sub(r"\\s*\\(Recommended\\)\\s*$", "", answer.strip()))',
      "return LABELS.get(answer.strip())"),
     ("a typed Mode answer said nothing", "    if not given:\n        note = (", "    if not picked:\n        note = ("),
     ("pause takes another task's switch", '        if m is not None and m.get("task") == task:', "        if m is not None:"),
-    ("gate lines not written", '            f.write("%s- %s %s\\n" % ("\\n" if ends_open else "", now(), " ".join(text.split())))',
-     "            pass"),
+    ("gate lines not written", '            os.write(fd, ("%s- %s %s\\n"', '            (fd, ("%s- %s %s\\n"'),
     # item 45: re-planted: the error is swallowed, the note dropped (ZeroDivisionError let it crash instead)
     ("a write failure lost silently", "    notes = (([note] if note else [])",
      "    notes = (([note] if note and 'could not be written' not in note else [])"),
@@ -132,7 +134,8 @@ MUTANTS = [
      "                         ], answers)"),
     ("43 a multiSelect answer read as typed", 'offered = picked in labels or (bool(q.get("multiSelect")) and all(p in labels for p in parts))',
      "offered = picked in labels"),
-    ("43 a line glued to an unfinished one", '                    ends_open = r.read(1) != b"\\n"', "                    ends_open = False"),
+    ("43 a line glued to an unfinished one", '            ends_open = st.st_size > 0 and os.pread(fd, 1, st.st_size - 1) != b"\\n"',
+     "            ends_open = False"),
     ("43 gate --dry-run writes", '    if dry:\n        return "devproc: would write', '    if False:\n        return "devproc: would write'),
     ("43 the typographic apostrophe passes", "the\\s*owner['’]s", "the\\s*owner's"),
     ("43 gate says written when it was not", '    if len(WRITTEN) == before:\n        raise Refused("DECISIONS.md',
@@ -210,8 +213,8 @@ MUTANTS = [
     ("another Post answer keeps the pass", "        gone = remove(root, POSTPASS)", "        gone = False"),
     ("post pass without an open task", "    task = open_task(root)\n    lines = POST_LINE", '    task = "t"\n    lines = POST_LINE'),
     ("post config not pinned", '"config": file_sha256(config)', '"config": None'),
-    ("post pass never expires", '"expires": int(time.time()) + PASS_SECONDS, "question": hashlib.sha256(question.encode()).hexdigest()}\n    path = os.path.join(root, POSTPASS)',
-     '"expires": int(time.time()) + 10 ** 6, "question": hashlib.sha256(question.encode()).hexdigest()}\n    path = os.path.join(root, POSTPASS)'),
+    ("post pass never expires", '"expires": int(time.time()) + PASS_SECONDS, "question": hashlib.sha256(question.encode()).hexdigest()}\n    write_json(os.path.join(root, POSTPASS)',
+     '"expires": int(time.time()) + 10 ** 6, "question": hashlib.sha256(question.encode()).hexdigest()}\n    write_json(os.path.join(root, POSTPASS)'),
     ("post gate line not written", '    gate_line(root, task, "post: ', '    (root, task, "post: '),
     ("post note not given", "             + ([post_note(root, posts)] if posts else []))", "             + [])"),
     # item 35: commit + push in one click
@@ -219,6 +222,54 @@ MUTANTS = [
     ("commit+push: two lines accepted", "    if len(lines) + len(nexts) != 1:", "    if not lines and not nexts:"),
     ("commit+push: parent not checked", "        if not same_id(parent, parent_now):", "        if False:"),
     ("commit+push: staged tree not checked", "        if not same_id(tree, tree_now):", "        if False:"),
+    ("33: a Mode line of autonomous or unattended not read", '    if said not in ("autonomous", "unattended"):\n'
+     "        return None", "    if True:\n        return None"),
+    ("33: the Mode line read in capitals only", 'words[0].strip("`*_.,;:").lower() if words', 'words[0].strip("`*_.,;:") if words'),
+    ("33: a quoted Mode word not read (round 1)", 'words[0].strip("`*_.,;:").lower() if words', 'words[0].lower() if words'),
+    ("33: the lost note after the quiet rules (round 1)",
+     "    lost = lost_switch(root, task)\n    if lost:  # item 33 (D-01): every turn's end",
+     "    if ev.get(\"background_tasks\") or owner_command(ev.get(\"last_assistant_message\")):\n        return 0\n"
+     "    lost = lost_switch(root, task)\n    if lost:  # item 33 (D-01): every turn's end"),
+    ("33: pause records another mode than the lost one (round 1)", "        previous = lost[0]", '        previous = "unattended"'),
+    ("33: pause gives no reason for a lost switch (round 1)",
+     '        reason = "the %s switch file was lost (TASK.md still said %s); %s" % (previous, previous, reason)',
+     "        reason = reason"),
+    ("33: a failed Mode line write not said (round 1)", "        LINE_WARN % (task, mode))", '        "")'),
+    # S-1 (review round 2 of item 33, D-03)
+    ("33 S-1: the temp file at a fixed name, a link there followed",
+     '    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".devproc-tmp",\n'
+     "                               dir=os.path.dirname(path))",
+     '    tmp = path + ".tmp"\n    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)'),
+    ("33 S-1: a linked task folder written",
+     '    if os.path.realpath(tdir) != os.path.join(os.path.realpath(dp), "tasks", task):\n        raise OSError(',
+     "    if False:\n        raise OSError("),
+    ("33 S-1: a TASK.md link swapped in after the check is read (round 3)",
+     "    fd = os.open(task_file(root, task), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)",
+     "    fd = os.open(task_file(root, task), os.O_RDONLY | os.O_NONBLOCK)"),
+    ("33 S-1: a switch on a TASK.md that cannot be read safely (round 4)",
+     '    if mode != "step-gated":  # S-1 (review round 4)', '    if False:  # S-1 (review round 4)'),
+    ("33 S-1: a pipe at TASK.md read (round 3)", "        if not stat.S_ISREG(os.fstat(fd).st_mode):\n            raise OSError(\"TASK.md",
+     "        if False:\n            raise OSError(\"TASK.md"),
+    ("33: a rewritten file made 0600 (round 3)", "        os.fchmod(fd, mode)\n", "        pass\n"),
+    ("33: a rewritten file loses its old mode (round 3)", "            return stat.S_IMODE(st.st_mode)\n", "            pass\n"),
+    ("33: a new file made 0600 (round 3)", "    return 0o666 & ~mask\n", "    return 0o600\n"),
+    ("33 S-1: the append follows a link","os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW",
+     "os.O_RDWR | os.O_APPEND | os.O_CREAT"),
+    ("33: pause's failed Mode line write not said (round 2)", '        LINE_WARN % (task, "step-gated"))', '        "")'),
+    ("33: the 'already lost' word for a switch that was there (round 1)",
+     "    from_lost = previous is None and lost is not None", "    from_lost = lost is not None"),
+    ("33: another task's switch backs the Mode line", "        if m is not None and m.get(\"task\") == task:\n"
+     "            return name", "        if m is not None:\n            return name"),
+    ("33: the Stop hook says nothing of a lost switch", "    if lost:  # item 33 (D-01): every turn's end",
+     "    if False:  # item 33 (D-01): every turn's end"),
+    ("33: the lost-switch note only on a turn without a prompt",
+     "    lost = lost_switch(root, task)\n    if lost:  # item 33 (D-01): every turn's end",
+     "    names = turn_tools(ev.get(\"transcript_path\"), ev.get(\"prompt_id\"))\n"
+     "    lost = lost_switch(root, task) if names and names[-1] != ASK_TOOL else None\n"
+     "    if lost:  # item 33 (D-01): every turn's end"),
+    ("33: status says nothing of a lost switch", "    if lost:  # item 33 (D-01)\n        lines.append",
+     "    if False:  # item 33 (D-01)\n        lines.append"),
+    ("33: pause with a lost switch: nothing to pause", "    if from_lost:  # item 33", "    if False:  # item 33"),
     ("51: any id accepted", "    return isinstance(now, str) and now.startswith(given)", "    return isinstance(now, str)"),
     ("51: a 12-character id not read", 'GIT_ID = r"[0-9a-f]{12}(?:[0-9a-f]{28})?"', 'GIT_ID = r"[0-9a-f]{40}"'),
     ("51: the short tree recorded, not the full one",
@@ -234,8 +285,10 @@ MUTANTS = [
      '    path = os.path.join(os.path.realpath(root), ".claude", "devproc", "tasks", task, *rel.split("/"))',
      '    path = os.path.join(os.path.realpath(os.path.join(root, ".claude", "devproc", "tasks", task, "run")), '
      '*rel.split("/")[1:])'),
-    ("51: the open follows a link (round 1)", "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NONBLOCK"),
-    ("51: the open blocks on a FIFO (round 1)", "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NOFOLLOW"),
+    ("51: the open follows a link (round 1)", "fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)",
+     "fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)"),
+    ("51: the open blocks on a FIFO (round 1)", "fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)",
+     "fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)"),
     ("51: a run/ entry that is not a regular file read", "not stat.S_ISREG(st.st_mode) or ", ""),
     ("51: a run/ file over 2 MiB read", " or st.st_size > RUN_FILE_MAX", ""),
     ("51: post file=run/<path> not read", '|file=(" + RUN_FILE', '|nofile=(" + RUN_FILE'),
@@ -608,6 +661,43 @@ def stop_cases(script, root, check):
     write_switch(d, "UNATTENDED", {"task": "2026-12-01-other", "branch": "other", "by": "t", "at": "t"})
     rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
     check("40 stop: another task's unattended switch does not quiet it", rc == 0 and noted(out), out)
+    # item 33 (D-01): TASK.md names a mode its switch files do not back (a lost switch): a note at every turn's end
+    d33 = project(root, "s33")
+    task_md(d33, "# Task: t\n- Mode: autonomous  (set by the owner's Mode answer at t)\n- Status: open\n")
+    asked = transcript(d33, EARLIER + [("prompt", "p2"), ("use", "AskUserQuestion"), ("result", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], d33, stop_ev(d33, asked))
+    n = noted(out) or ""
+    check("33 stop: TASK.md says autonomous, no switch file -> the lost-switch note, also after a choice prompt",
+          rc == 0 and "says autonomous, but the switch files do not match" in n and "runs it step-gated now" in n
+          and '"Autonomous (devproc)" first' in n and "2026-12-04-item-9-x" in n, out)
+    rc, out = run(script, ["--stop-hook"], d33, stop_ev(d33, asked, background=[{"id": "b1", "type": "shell"}],
+                                                        last="Type `/reload-plugins`."))
+    check("33 stop: the lost-switch note also with background tasks and an owner command", rc == 0
+          and "switch files do not match" in (noted(out) or ""), out)
+    rc, out = run(script, ["--stop-hook"], d33, stop_ev(d33, asked, active=True))
+    check("33 stop: the hook spoke already this turn -> quiet", rc == 0 and out.strip() == "", out)
+    write_switch(d33, "AUTONOMOUS", {"task": "2026-12-01-other", "by": "t", "at": "t"})
+    rc, out = run(script, ["--stop-hook"], d33, stop_ev(d33, asked))
+    check("33 stop: another task's autonomous switch does not back the Mode line -> the note", rc == 0
+          and "switch files do not match" in (noted(out) or ""), out)
+    write_switch(d33, "AUTONOMOUS", {"task": "2026-12-04-item-9-x", "by": "t", "at": "t"})
+    rc, out = run(script, ["--stop-hook"], d33, stop_ev(d33, asked))
+    check("33 stop: the switch file backs the Mode line -> quiet", rc == 0 and out.strip() == "", out)
+    task_md(d33, "# Task: t\n- Mode: unattended  (set by the owner's Mode answer at t)\n- Status: open\n")
+    rc, out = run(script, ["--stop-hook"], d33, stop_ev(d33, asked))
+    check("33 stop: TASK.md says unattended, only the autonomous switch is on -> the note names both", rc == 0
+          and "says unattended" in (noted(out) or "") and "runs it autonomous now" in (noted(out) or ""), out)
+    os.remove(os.path.join(d33, ".claude", "devproc", "AUTONOMOUS"))
+    task_md(d33, "# Task: t\n- Mode: step-gated  (paused by the agent at t, was autonomous)\n- Status: open\n")
+    rc, out = run(script, ["--stop-hook"], d33, stop_ev(d33, asked))
+    check("33 stop: a step-gated Mode line with no switch -> quiet", rc == 0 and out.strip() == "", out)
+    task_md(d33, "# Task: t\n- **Mode:** Autonomous (the owner wrote it)\n- Status: open\n")
+    rc, out = run(script, ["--stop-hook"], d33, stop_ev(d33, asked))
+    check("33 stop: a Mode line in bold and capitals is read too", rc == 0
+          and "says autonomous" in (noted(out) or ""), out)
+    task_md(d33, "# Task: t\n- Mode: `autonomous`.\n- Status: open\n")
+    rc, out = run(script, ["--stop-hook"], d33, stop_ev(d33, asked))
+    check("33 stop: a Mode word in backticks is read too", rc == 0 and "says autonomous" in (noted(out) or ""), out)
     # review round 1: a line longer than one read chunk (256 KiB) across chunk boundaries; the choice prompt is in it
     t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("result", "p2"), ("big", "AskUserQuestion", 600000),
                                  ("result", "p2"), ("text",)])
@@ -1167,6 +1257,54 @@ def cases(script):
         rc, out = run(script, ["pause", "a red test"], d)
         check("N2 pause with another task's switch -> nothing to pause", rc == 0 and "nothing to pause" in out
               and not os.path.exists(os.path.join(d, ".claude", "devproc", "PAUSED")), out)
+        # item 33 (D-01): the autonomous switch lost while TASK.md still says autonomous
+        d = project(root, "m33")
+        task_md(d, "# Task: t\n- Status: open\n- Range: r\n")
+        rc, out = switch(script, d, picked="Autonomous (devproc)")
+        check("33 setup: the Mode click switched autonomous on", mandate(d, "AUTONOMOUS") is not None, out)
+        if mandate(d, "AUTONOMOUS") is not None:  # a red case above, never a crash here (M-02)
+            os.remove(os.path.join(d, ".claude", "devproc", "AUTONOMOUS"))  # as the planted-defect run of item 32 did
+        rc, out = run(script, ["status"], d)
+        check("33 status: TASK.md says autonomous, the switch is gone -> said, with what to do", rc == 0
+              and "autonomous: off" in out and "mode lost: TASK.md of task 2026-12-04-item-9-x says autonomous" in out
+              and "Mode question once" in out, out)
+        rc, out = run(script, ["pause", "a red test"], d)
+        p = mandate(d, "PAUSED") or {}
+        check("33 pause with a lost switch -> paused from the lost mode, the Mode line step-gated, said", rc == 0
+              and p.get("previous") == "autonomous" and p.get("reason", "").startswith("the autonomous switch file was lost")
+              and "- Mode: step-gated  (paused by the agent" in task_md(d) and "was already lost" in out
+              and "Autonomous (devproc)" in out, out)
+        rc, out = run(script, ["status"], d)
+        check("33 status after that pause: no lost line, the pause said", rc == 0 and "mode lost" not in out
+              and "from autonomous mode" in out, out)
+        # review round 1: a live switch that does not match the line is no lost one; a Mode line that cannot be written
+        d = project(root, "m33b")
+        task_md(d, "# Task: t\n- Mode: unattended\n- Status: open\n")
+        write_switch(d, "AUTONOMOUS", {"task": "2026-12-04-item-9-x", "by": "t", "at": "t"})
+        rc, out = run(script, ["pause", "a red test"], d)
+        check("33 pause from a live autonomous switch while the line says unattended -> previous autonomous, not "
+              "'already lost'", rc == 0 and (mandate(d, "PAUSED") or {}).get("previous") == "autonomous"
+              and "already lost" not in out, out)
+        d = project(root, "m33w")
+        task_md(d, "# Task: t\n- Status: open\n- Range: r\n")
+        tdir = os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x")
+        os.chmod(tdir, 0o555)  # TASK.md is replaced through a temp file: the folder refuses it
+        try:
+            rc, out = switch(script, d, picked="Autonomous (devproc)")
+        finally:
+            os.chmod(tdir, 0o755)
+        check("33 a Mode line that cannot be written -> said in the hook's note", rc == 0
+              and "Mode line of task 2026-12-04-item-9-x could not be written" in out, out)
+        if mandate(d, "AUTONOMOUS") is not None:  # review round 2: pause says it too
+            os.chmod(tdir, 0o555)
+            try:
+                rc, out = run(script, ["pause", "a red test"], d)
+            finally:
+                os.chmod(tdir, 0o755)
+            check("33 pause with a Mode line that cannot be written -> said", rc == 0
+                  and "Mode line of task 2026-12-04-item-9-x could not be written" in out, out)
+        else:
+            check("33 pause with a Mode line that cannot be written -> said (setup: no switch)", False, out)
         # review round 3: a switch file that cannot be written is said, not lost silently
         d = project(root, "m7")
         task_md(d, "# Task: t\n- Profile: Standard\n- Mode: step-gated  (x)\n- Status: open\n\n## Mandate\n"
@@ -1537,15 +1675,6 @@ def cases(script):
                                                          "notes=%s" % (br, tree, rev(d, br), tag_, sha_)))
             check("49 tag %s%s -> no pass" % (tag_, " (a branch of that name)" if setup else ""), rc == 0
                   and mandate(d, "PUSHPASS") is None and mandate(d, "RELEASEPASS") is None and want in out, out)
-        # review round 4: the push pass cannot be written (its temp name is a folder): the release pass goes too
-        d = started(root, "cp13")
-        os.makedirs(os.path.join(d, ".claude", "devproc", "PUSHPASS.tmp"))
-        tree = staged(d)
-        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s tag=v9.9.9 "
-                                                     "notes=%s" % (br, tree, rev(d, br), sha_)))
-        check("49 push pass not written -> no release pass either", rc == 0 and mandate(d, "PUSHPASS") is None
-              and not os.path.exists(os.path.join(d, ".claude", "devproc", "RELEASEPASS"))
-              and "could not be written" in out, out)
         # item 49: the close asks one question; "Post and close (devproc)" is the post's go and the word to close
         d = project(root, "po8")
         rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_,
@@ -1679,6 +1808,120 @@ def cases(script):
                       d, "run/link.md")
         check("51 a link the path compare did not see -> the open refuses it", "REFUSED run/link.md is not a file"
               in out, out)
+        # S-1 (review round 2 of item 33, D-03): the hook never writes through a link an agent planted: at an old
+        # temp name, a linked task folder, a linked TASK.md or DECISIONS.md
+        t9dir = lambda d: os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x")
+
+        def victim(d, name="victim.txt"):
+            v = os.path.join(root, os.path.basename(d) + "-" + name)
+            with open(v, "w") as fh:
+                fh.write("victim\n")
+            return v
+
+        def text_of(p):
+            with open(p) as fh:
+                return fh.read()
+        d = project(root, "s1a")
+        task_md(d, "# Task: t\n- Status: open\n- Range: r\n")
+        va, vd, vb = victim(d, "a"), victim(d, "d"), victim(d, "b")
+        os.symlink(va, os.path.join(t9dir(d), "TASK.md.tmp"))
+        os.symlink(vd, os.path.join(t9dir(d), "DECISIONS.md"))
+        os.symlink(vb, os.path.join(d, ".claude", "devproc", "AUTONOMOUS.tmp"))
+        rc, out = switch(script, d, picked="Autonomous (devproc)")
+        check("S-1 links at TASK.md.tmp, AUTONOMOUS.tmp and DECISIONS.md -> none followed, the switch made",
+              rc == 0 and text_of(va) == text_of(vd) == text_of(vb) == "victim\n" and mandate(d, "AUTONOMOUS") is not None
+              and "- Mode: autonomous" in task_md(d), out)
+        d = started(root, "s1p")
+        vp = victim(d, "p")
+        os.symlink(vp, os.path.join(d, ".claude", "devproc", "PUSHPASS.tmp"))
+        rc, out = run(script, ["--hook"], d, push_ev(d, "devproc push: origin %s=%s" % (br, rev(d, br))))
+        check("S-1 a link at PUSHPASS.tmp -> not followed, the pass made", rc == 0 and text_of(vp) == "victim\n"
+              and mandate(d, "PUSHPASS") is not None, out)
+        d = project(root, "s1f")
+        task_md(d, "# Task: t\n- Status: open\n- Range: r\n")
+        out_dir = os.path.join(root, "s1f-outside")
+        os.rename(t9dir(d), out_dir)
+        os.symlink(out_dir, t9dir(d))
+        rc, out = switch(script, d, picked="Autonomous (devproc)")
+        check("S-1 a linked task folder -> TASK.md out there not written, said", rc == 0
+              and "Mode:" not in text_of(os.path.join(out_dir, "TASK.md")) and "could not be written" in out, out)
+        d = project(root, "s1t")
+        real = os.path.join(root, "s1t-real.md")
+        os.rename(os.path.join(t9dir(d), "TASK.md"), real)
+        with open(real, "a") as fh:
+            fh.write("- Range: r\n")
+        os.symlink(real, os.path.join(t9dir(d), "TASK.md"))
+        rc, out = switch(script, d, picked="Autonomous (devproc)")
+        check("S-1 a linked TASK.md -> left a link, its target not written", rc == 0
+              and os.path.islink(os.path.join(t9dir(d), "TASK.md")) and "Mode:" not in text_of(real), out)
+        # review round 4: Unattended asked with another question (no Range read or written) on a linked TASK.md
+        ev = json.loads(event(d, picked="Unattended (devproc)"))
+        nq = {"question": "Next?", "header": "Next", "options": [{"label": "Go", "description": "x"},
+                                                                 {"label": "Stop", "description": "y"}]}
+        for part in (ev["tool_input"], ev["tool_response"]):
+            part["questions"].append(nq)
+        ev["tool_response"]["answers"]["Next?"] = "Go"
+        rc, out = run(script, ["--hook"], d, json.dumps(ev))
+        check("S-1 Unattended + another question on a linked TASK.md -> refused, no switch", rc == 0
+              and mandate(d) is None and "cannot be read safely" in out
+              and os.path.islink(os.path.join(t9dir(d), "TASK.md")), out)
+        d = project(root, "s1n")
+        vn = victim(d, "n")
+        os.symlink(vn, os.path.join(t9dir(d), "DECISIONS.md"))
+        out = in_hook("u.os.path.islink = lambda p: False  # a link made after the check\n"
+                      "u.gate_line(sys.argv[2], '2026-12-04-item-9-x', 'a gate')\nprint('DONE')\n", d)
+        check("S-1 a DECISIONS.md link the check did not see -> the append does not follow it", "DONE" in out
+              and text_of(vn) == "victim\n", out)
+        # review round 3: a link at TASK.md is not read where it is opened (its target would be copied into the
+        # task's TASK.md), also one swapped in after any check, and neither is a pipe
+        d = project(root, "s1r")
+        vr = victim(d, "r")
+        os.remove(os.path.join(t9dir(d), "TASK.md"))
+        os.symlink(vr, os.path.join(t9dir(d), "TASK.md"))
+        out = in_hook("print('SET', u.set_mode_line(sys.argv[2], '2026-12-04-item-9-x', 'x'))\n"
+                      "try:\n    u.set_range(sys.argv[2], '2026-12-04-item-9-x', 'r')\n    print('RANGE written')\n"
+                      "except OSError:\n    print('RANGE refused')\n", d)
+        check("S-1 a TASK.md link the check did not see -> not read, not replaced", "SET False" in out
+              and "RANGE refused" in out and os.path.islink(os.path.join(t9dir(d), "TASK.md"))
+              and text_of(vr) == "victim\n", out)
+        d = project(root, "s1q")
+        os.remove(os.path.join(t9dir(d), "TASK.md"))
+        os.mkfifo(os.path.join(t9dir(d), "TASK.md"))
+        out = in_hook("print('SET', u.set_mode_line(sys.argv[2], '2026-12-04-item-9-x', 'x'))\n", d)
+        check("S-1 a pipe at TASK.md -> not read, left a pipe", "SET False" in out
+              and stat.S_ISFIFO(os.lstat(os.path.join(t9dir(d), "TASK.md")).st_mode), out)
+        # review round 3: a rewritten file keeps its mode; a new one gets what a plain open gives (0666 less umask)
+        d = project(root, "s1m")
+        task_md(d, "# Task: t\n- Status: open\n- Range: r\n")
+        os.chmod(os.path.join(t9dir(d), "TASK.md"), 0o640)
+        mask, old_mask = 0o022, os.umask(0o022)  # round 4: a fixed umask, so 0666 less it is never 0600
+        try:
+            rc, out = switch(script, d, picked="Autonomous (devproc)")
+        finally:
+            os.umask(old_mask)
+        try:  # a switch that did not happen is a red case, never the test's own crash
+            modes = (os.stat(os.path.join(t9dir(d), "TASK.md")).st_mode & 0o7777,
+                     os.stat(os.path.join(d, ".claude", "devproc", "AUTONOMOUS")).st_mode & 0o7777)
+        except OSError:
+            modes = (-1, -1)
+        check("round 3 TASK.md keeps 0640, a new switch file gets 0666 less the umask", rc == 0
+              and modes == (0o640, 0o666 & ~mask) and "- Mode: autonomous" in task_md(d), "%o %o %s" % (modes + (out,)))
+        # review round 4 of item 49: the push pass cannot be written: the release pass goes too. Since S-1 the temp
+        # name is new each time, so the failure is made in the hook's own process (moved here from case cp13)
+        d = started(root, "cp13")
+        tree = staged(d)
+        ev13 = push_ev(d, "devproc commit+push: origin %s tree=%s parent=%s tag=v9.9.9 notes=%s"
+                       % (br, tree, rev(d, br), sha_))
+        out = in_hook("orig = u.write_json\n"
+                      "def failing(p, data):\n"
+                      "    if p.endswith('PUSHPASS'):\n"
+                      "        raise OSError('no room')\n"
+                      "    orig(p, data)\n"
+                      "u.write_json = failing\n"
+                      "u.hook(sys.argv[3])\n", d, ev13)
+        check("49 push pass not written -> no release pass either", mandate(d, "PUSHPASS") is None
+              and not os.path.exists(os.path.join(d, ".claude", "devproc", "RELEASEPASS"))
+              and "could not be written" in out, out)
 
         # item 43 (D-01): the hook writes a gate line, with the clock's time, for every answered question
         iso = r"- \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2} "
@@ -1803,6 +2046,13 @@ def mutants(jobs):
     Traceback of the copy, and the test itself ends in none (M-02, F-35); a defect whose text does not occur
     exactly once is red, never skipped (A-028)."""
     src = open(SCRIPT).read()
+    # M-20, A-038 (item 33): every defect's text occurs exactly once, checked before anything runs
+    missing = [(label, src.count(old)) for label, old, _ in MUTANTS if src.count(old) != 1]
+    if missing:
+        for label, n in missing:
+            print("BAD  %-40s the change does not apply (found %d times)" % (label, n))
+        print("unattended mutants: not run, %d planted defect(s) do not apply" % len(missing))
+        return 1
     tmp = tempfile.mkdtemp(prefix="devproc-unattended-mutants-")
     bad = 0
     try:

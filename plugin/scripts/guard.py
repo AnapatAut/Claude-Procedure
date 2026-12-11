@@ -51,7 +51,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.33"
+VERSION = "0.2.34"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -1653,11 +1653,77 @@ def mandate_stale(dp, name="UNATTENDED"):
             or (st is not None and st.group(1).lower() != "open"))
 
 
+# item 33 (D-02): the mode a switch file holds, and TASK.md's Mode line (unattended.py's MODE_LINE)
+MODE_SWITCHES = {"UNATTENDED": "unattended", "AUTONOMOUS": "autonomous"}
+MODE_LINE = re.compile(r"(?m)^([ \t]*[-*][ \t]*\**Mode\**[ \t]*:\**[ \t]*)[^\n]*$")
+
+
+def end_mode_line(dp, name):
+    """item 33 (D-02): a mode switch burnt because its task was parked, closed or left ends that task's mode for
+    good, so its TASK.md's Mode line says step-gated from now on: a resumed task then gets no lost-switch note.
+    Only a line that names the switch's own mode is changed; anything unexpected changes nothing."""
+    mode = MODE_SWITCHES.get(name)
+    if mode is None:
+        return
+    try:
+        with open(os.path.join(dp, name), encoding="utf-8") as f:
+            m = json.load(f)
+        task = m.get("task") if isinstance(m, dict) else None
+        # review round 3: one folder name, never a path (an absolute name would drop the start of the compare below)
+        if not isinstance(task, str) or not task or "/" in task:
+            return
+        # S-1 (review round 2, D-03): the task's folder must be itself under the real tasks/ folder (no link on the
+        # way, no "..", no name that leaves it), and TASK.md no link, of a size a TASK.md has
+        tdir = os.path.join(dp, "tasks", task)
+        if os.path.realpath(tdir) != os.path.join(os.path.realpath(dp), "tasks", task):
+            return
+        path = os.path.join(tdir, "TASK.md")
+        # round 3: opened without following a link, also one swapped in after a check, and checked on that one open
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            # before fdopen; a folder fails there, a pipe reads empty (no Mode line): only the size is checked here
+            st = os.fstat(fd)
+            if st.st_size > 1024 * 1024:
+                os.close(fd)
+                return
+            f = os.fdopen(fd, encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+        with f:
+            text = f.read()
+        lm = MODE_LINE.search(text)
+        words = lm.group(0)[len(lm.group(1)):].split() if lm else []
+        # unattended.py's lost_switch reads the word the same way (review round 2)
+        if not words or words[0].strip("`*_.,;:").lower() != mode:
+            return
+        text = (text[:lm.start()] + lm.group(1) + "step-gated  (%s ended at %s: the task was parked, closed or not "
+                "current)" % (mode, datetime.datetime.now().astimezone().isoformat(timespec="seconds"))
+                + text[lm.end():])
+        import tempfile  # here, not at the top: only a burn needs it, every tool call loads this file
+        # a new temp file (never a name an agent could plant a link at) renamed over TASK.md
+        fd, tmp = tempfile.mkstemp(prefix=".TASK.md.", suffix=".devproc-tmp", dir=tdir)
+        try:
+            os.fchmod(fd, stat.S_IMODE(st.st_mode))  # round 3: TASK.md keeps its mode (mkstemp makes 0600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, path)
+        except BaseException:
+            os.unlink(tmp)  # the new temp file only
+            raise
+    except (OSError, ValueError):
+        pass
+
+
 def burn_stale_mandate(dp):
     """Delete a stale switch file (UNATTENDED, AUTONOMOUS, PAUSED, an expired PUSHPASS, POSTPASS or RELEASEPASS),
     so a task that is closed or parked and later set back to open does not get it back: the owner switches the mode on again."""
     for name in SWITCH_FILES:
         if mandate_stale(dp, name):
+            try:  # item 33 (D-02); never in the way of the burn itself (review round 2)
+                end_mode_line(dp, name)
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 os.remove(os.path.join(dp, name))
             except OSError:
@@ -2911,6 +2977,62 @@ def check_decisions(path):
                                 "`date -Iseconds`: %s" % (where, cell[:60]))
             elif m.group(1):
                 future(m.group(1), where)
+    problems.extend(ruling_before_click(lines, amended, os.path.basename(path)))
+    return problems
+
+
+# the forms tasks use: `### D-nn (<time>): q` with `- Answer (quoted): "X"` (the skill's), `- D-nn (<time>): ...
+# Owner's answer: "X"`, `- D-nn (<time>) topic ... Owner: "X"` and `- D-nn <time> (topic): "X"` (review round 5)
+RULING_HEAD = re.compile(r"^(###|-) D-\d+ \(?(%s)\)?" % ISO_TIME)
+RULING_ANSWER = re.compile(r"(?:Answer \(quoted\)|Owner's answer|Owner|\)): \"([^\"\n]+)\"")
+# a click the hook recorded: its first quoted value, right after the gate's name, is the label (never a text in the
+# question it quotes: round 5)
+GATE_CLICK = re.compile(r"^- (%s) [^\"\n]*?: (?:typed: )?\"(.*?)\" \(.*; the owner's answer, recorded by the hook\)$"
+                        % ISO_TIME)
+
+
+def ruling_before_click(lines, amended, name):
+    """A-040 (item 33, rule M-06): a ruling with a full date-time that quotes the owner's answer is written after
+    that answer: when the hook recorded the click (a Gates line with the same label), at least one such line must be
+    no later than the ruling's time. A ruling whose answer no hook line quotes (typed, auto-taken, older) is not
+    judged; one a later `devproc gate "amends line N: ..."` names is accounted for."""
+    clicks, section = [], ""
+    for line in lines:
+        if line.startswith("## "):
+            section = line[3:].strip().lower()
+            continue
+        m = GATE_CLICK.match(line) if section.startswith("gates") else None
+        if m:
+            try:
+                clicks.append((datetime.datetime.fromisoformat(m.group(1)), m.group(2)))
+            except ValueError:
+                pass
+    problems = []
+    for n, line in enumerate(lines, 1):
+        h = RULING_HEAD.match(line)
+        if not h or n in amended:
+            continue
+        a = RULING_ANSWER.search(line)
+        k = n
+        # the answer on a line of its own, within this entry only (round 5): under a `### ` head, up to the next
+        # heading or `- D-nn` entry; under a `- ` head, its indented lines only
+        while a is None and k < len(lines):
+            nxt = lines[k]
+            if (h.group(1) == "-" and not nxt[:1].isspace()) or nxt.startswith(("## ", "### ", "- D-")):
+                break
+            a = RULING_ANSWER.search(nxt)
+            k += 1
+        if a is None:
+            continue
+        try:
+            t = datetime.datetime.fromisoformat(h.group(2))
+        except ValueError:
+            continue
+        times = [c for c, label in clicks if label == a.group(1)]
+        if times and min(times) > t:
+            problems.append("%s:%d: a ruling timed before the owner's click it quotes (%s; the hook recorded it at "
+                            "%s): write `devproc gate \"amends line %d: <the time of the answer>\"`"
+                            % (name, n, h.group(2), min(times).isoformat(), n))
     return problems
 
 
