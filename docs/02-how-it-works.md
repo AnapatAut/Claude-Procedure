@@ -34,6 +34,7 @@ Three more skills cover the rest of the procedure:
 - `/devproc:mistake` logs mistakes and applies the recurrence ladder:
   - first repeat of a rule: automate it or add a checklist line;
   - second repeat: the step cannot close until the owner acknowledges it in writing.
+  The count comes from `scripts/mistakes.py` (since 0.2.36), which reads the append-only ledger: a later row that starts "Verification of A-nnn", "Status of A-nnn" or "Correction of A-nnn" sets that row's current status and is no repeat of the same rule. With no option it prints every row's current status and each rule's step.
 - `/devproc:feedback` prints the feedback log about devproc itself, when you turned it on in `config.json`. Claude adds an entry when an issue shows up; the log never leaves the machine unless you share it.
 
 ## Files in a project

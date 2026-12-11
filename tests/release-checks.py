@@ -4,8 +4,8 @@
     python3 -I tests/release-checks.py --out DIR [--only NAME,NAME]
 
 Run it from the repo's root. Before the lanes: the history scan. Lane 1 runs the planted-defect
-runners one after another (each already uses all CPUs): guard, unattended, tracker, launcher,
-installer. Lane 2 runs beside it the serial e2e, then the kill sweep (they mostly wait on the
+runners one after another (each already uses all CPUs): guard, unattended, tracker, mistakes,
+launcher, installer. Lane 2 runs beside it the serial e2e, then the kill sweep (they mostly wait on the
 Claude Code CLI). Owner's ruling: D-01 of task 2026-12-11-parallel-release-checks. Each runner
 checks that its planted defects' texts occur exactly once before it runs them.
 
@@ -49,6 +49,7 @@ LANE1 = [
     ("guard-mutants", PY + ["tests/guard-mutants.py"]),
     ("unattended-mutants", PY + ["tests/unattended-test.py", "--mutants"]),
     ("tracker-mutants", PY + ["tests/tracker-mutants.py"]),
+    ("mistakes-mutants", PY + ["tests/mistakes-mutants.py"]),  # item 11
     ("launcher-mutants", PY + ["tests/launcher-test.py", "--mutants"]),
     ("installer-mutants", PY + ["tests/installer-mutants.py"]),
 ]

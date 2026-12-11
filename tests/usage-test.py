@@ -95,7 +95,8 @@ def check(guide, skills, subs, prompts):
 # are clean for it. The reading lives in one place (skill decision); start, mode, the rule and the guide point to it.
 MODE_FILES = {"decision": "skills/decision/SKILL.md", "start": "skills/start/SKILL.md", "mode": "skills/mode/SKILL.md",
               "rule": "templates/rules/10-modes.md", "guide": "skills/usage/SKILL.md",
-              "verify": "skills/verify/SKILL.md", "rule30": "templates/rules/30-work.md", "close": "skills/close/SKILL.md"}
+              "verify": "skills/verify/SKILL.md", "rule30": "templates/rules/30-work.md", "close": "skills/close/SKILL.md",
+              "mistake": "skills/mistake/SKILL.md", "ledger": "scripts/mistakes.py"}
 # A key "decision/<anchor>" means the one line of skill decision that holds <anchor>: each safety condition must
 # sit in its own bullet, so moving it to another bullet or gutting the bullet is caught.
 AUTO = "decision/Autonomous is clean when"
@@ -207,6 +208,15 @@ MODE_MUST = [
     ("close", "its line names the draft as `file=run/close-<YYYYMMDD-HHMMSS>/close.md`", "close: the post file by name"),
     ("guide", "each sha as the first 12 characters of what `git rev-parse <ref>` prints now", "the guide: short push ids"),
     ("guide", "`devproc post: <id> file=run/<path>`", "the guide: the post file by name"),
+    # item 11: the ledger's next id and a rule's count come from scripts/mistakes.py, never by hand
+    ("mistake", '/scripts/mistakes.py" --next-id', "mistake: the next id from the script"),
+    ("mistake", '/scripts/mistakes.py" --rule M-nn', "mistake: the rule's count from the script"),
+    ("mistake", "never count by hand", "mistake: no count by hand"),
+    ("mistake", "is always a row of its own, never written as a follow-up", "mistake: a repeat is never a follow-up"),
+    ("mistake", "the count beside it is not to be trusted", "mistake: exit 1 means the count is not trusted"),
+    ("mistake", "A follow-up row of the same rule needs no ladder step", "mistake: a follow-up needs no step"),
+    ("guide", "(`--next-id`, `--rule M-nn`;", "the guide names the ledger script's options"),
+    ("ledger", "[--rule M-nn | --next-id]", "the script has the options the skills name"),
 ]
 # item 44: the default Range the skills name is the one the hook writes (unattended.py's DEFAULT_RANGE)
 DEFAULT_IN = ("start", "decision", "mode", "guide")
