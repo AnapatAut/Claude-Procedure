@@ -1325,7 +1325,8 @@ STOP_READ_LIMIT = 16 * 1024 * 1024  # the transcript is read backwards from its 
 STOP_NOTE = ("devproc (rule 10-modes.md, Stop hook): this turn in task %s (%s mode) ends without a choice prompt. "
              "If it waits on the owner (a ruling, a go for the next step, an action the owner does outside the "
              "session), ask that now with AskUserQuestion, the Recommended option first (skill /devproc:decision; "
-             "for an outside action: \"Done, go on (Recommended)\" / \"Not yet\"). A command the owner types here "
+             "for a step you run on the owner's go: \"Approve <step> (Recommended)\" / \"Not yet\"; for an action "
+             "only the owner can do: \"Done, go on (Recommended)\" / \"Not yet\"). A command the owner types here "
              "(a slash command such as `/reload-plugins`) is no choice prompt: name it in plain text, in backticks. "
              "If nothing waits on the owner, end the turn: this note comes once per turn.")
 # item 50 (D-01): a turn whose last text names a slash command in backticks tells the owner what to type next (plain

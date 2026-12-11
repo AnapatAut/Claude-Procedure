@@ -96,7 +96,9 @@ def check(guide, skills, subs, prompts):
 MODE_FILES = {"decision": "skills/decision/SKILL.md", "start": "skills/start/SKILL.md", "mode": "skills/mode/SKILL.md",
               "rule": "templates/rules/10-modes.md", "guide": "skills/usage/SKILL.md",
               "verify": "skills/verify/SKILL.md", "rule30": "templates/rules/30-work.md", "close": "skills/close/SKILL.md",
-              "mistake": "skills/mistake/SKILL.md", "ledger": "scripts/mistakes.py"}
+              "mistake": "skills/mistake/SKILL.md", "ledger": "scripts/mistakes.py", "stopnote": "scripts/unattended.py"}
+# review round 1 of item 56: the Stop hook's text is checked in its STOP_NOTE block only, not anywhere in the file
+STOP_NOTE_RX = re.compile(r"^STOP_NOTE = \(.*?\)$", re.M | re.S)
 # A key "decision/<anchor>" means the one line of skill decision that holds <anchor>: each safety condition must
 # sit in its own bullet, so moving it to another bullet or gutting the bullet is caught.
 AUTO = "decision/Autonomous is clean when"
@@ -170,6 +172,32 @@ MODE_MUST = [
     ("decision", 'the options "Done, go on (Recommended)"', "decision: the wait prompt"),
     ("rule", "never a request in prose", "the rule: a wait is a prompt"),
     ("rule", "A Stop hook notes, once per turn", "the rule names the Stop hook"),
+    # item 56 (D-00, D-01): a step the agent can run is an approval; after ship without merge, "Approve merge"
+    ("decision", "is asked as an **approval** that names what will run", "decision: a step the agent runs is an approval"),
+    ("decision", "never as a wait for the owner to do it", "decision: never a wait for an agent's step"),
+    ("decision", '"Approve merge (Recommended)" / "I review first"', "decision: the approve-merge prompt"),
+    ("decision", "never `git merge`", "decision: a fast-forward, never git merge"),
+    ("decision", "A **wait** for something only the owner can do", "decision: the wait only for owner-only actions"),
+    ("rule", 'Without `--merge`, ask "Approve merge (Recommended)" / "I review first"', "the rule: approve merge after ship"),
+    ("rule", "is asked as an approval that names it", "the rule: a step the agent runs is an approval"),
+    ("guide", 'Without `--merge`, ask "Approve merge (Recommended)" / "I review first"', "the guide: approve merge after ship"),
+    ("stopnote", "for a step you run on the owner's go", "the Stop hook: an approval for the agent's step"),
+    ("stopnote", "only the owner can do: \\\"Done, go on (Recommended)\\\"", "the Stop hook: the wait for owner-only actions"),
+    # review round 1: never auto-taken, the one exception, the fast-forward's safety; D-02: expected approval
+    ("decision", "always asked, never auto-taken in an unattended run", "decision: approve merge never auto-taken"),
+    ("decision", "the \"Approve merge\" question after `devproc ship`", "decision: the unattended list names approve merge"),
+    ("decision", "never a `+` before the branch, never `--force` or `--update-head-ok`", "decision: the fast-forward's safety"),
+    ("decision", "when it exits non-zero (rejected: main moved; refused: main is checked out), stop and tell the owner",
+     "decision: stop on a non-zero exit"),
+    ("rule", "always, never auto-taken: on approve, the one exception to the branch and main rules above",
+     "the rule: approve merge, the one exception"),
+    ("rule", "never `git merge`, a `+`, `--force` or `--update-head-ok`; on a non-zero exit stop",
+     "the rule: the fast-forward's safety"),
+    ("rule", "the GitHub release asks once more after it", "the rule: the release asks again"),
+    ("decision", "`EXPECTED APPROVAL: <what runs>, <where>, <why>`", "decision: expected approval"),
+    ("rule", "say it first in one line: `EXPECTED APPROVAL: <what runs>, <where>, <why>`", "the rule: expected approval"),
+    ("guide", "say it first: `EXPECTED APPROVAL: <what runs>, <where>, <why>`", "the guide: expected approval"),
+    ("guide", "never auto-taken (skill `/devproc:decision`)", "the guide: approve merge never auto-taken"),
     # item 50: a command the owner types in the session is plain text, not a choice prompt
     ("decision", "A **command the owner types in this session**", "decision: an owner-typed command"),
     ("decision", "End the turn with the steps in plain text, each command in backticks, said once", "decision: plain text, once"),
@@ -232,6 +260,8 @@ MODE_MUST_NOT = [
     ("decision", "The question text carries one line each", "decision puts the clean lines in the question"),
     ("mode", "put one line each in the question", "mode puts the clean lines in the question"),
     ("start", "Ask the mode and the mandate in ONE choice prompt", "start always asks the Mandate"),
+    # item 56: the old end of an unattended run without merge
+    ("rule", "Without `--merge`, the owner reviews the pull request", "the rule leaves the merge to the owner again"),
 ]
 
 
@@ -301,6 +331,9 @@ def main(argv):
         print("%s  planted: %s" % ("ok " if caught else "BAD", name))
         fails += 0 if caught else 1
     texts = {k: open(os.path.join(plugin, p), encoding="utf-8").read() for k, p in MODE_FILES.items()}
+    raw_hook = texts["stopnote"]
+    sm = STOP_NOTE_RX.search(raw_hook)
+    texts["stopnote"] = sm.group(0) if sm else ""  # no STOP_NOTE block: every stopnote text is reported missing
     dm = re.search(r'^DEFAULT_RANGE = "([^"]+)"', open(os.path.join(plugin, "scripts", "unattended.py"),
                                                       encoding="utf-8").read(), re.M)
     default = dm.group(1) if dm else "(no DEFAULT_RANGE in unattended.py)"
@@ -337,9 +370,28 @@ def main(argv):
     mplants.append(("start asks the Mandate every time again", "start", texts["start"].replace(
         "ask the Mode question alone when the whole task is the range",
         "Ask the mode and the mandate in ONE choice prompt", 1)))
+    # item 56: the rule's old text put back (the merge left to the owner after ship)
+    # (the whole sentence, matched as a pattern, so a later rewording of it still lets this plant change the text)
+    mplants.append(("the rule leaves the merge to the owner again", "rule", re.sub(
+        r'Without `--merge`, ask "Approve merge \(Recommended\)".*?the owner reviews the pull request and merges locally\.',
+        "Without `--merge`, the owner reviews the pull request and merges locally.", texts["rule"], count=1)))
     for name, key, text in mplants:
         changed = dict(texts, **{key: text})
         caught = text != texts[key] and check_mode(changed) != mproblems
+        print("%s  planted: %s" % ("ok " if caught else "BAD", name))
+        fails += 0 if caught else 1
+    # review round 2 of item 56: changes to the raw unattended.py, cut again as the test cuts it, so the cut itself is
+    # proven: STOP_NOTE renamed, and STOP_NOTE cut down while its old text sits on in a comment above it
+    block = sm.group(0) if sm else ""
+    hook_plants = [
+        ("STOP_NOTE renamed", raw_hook.replace("STOP_NOTE = (", "OLD_NOTE = (", 1)),
+        ("STOP_NOTE cut down, its text kept in a comment", raw_hook.replace(
+            block, "# " + block.replace("\n", "\n# ") + '\nSTOP_NOTE = ("devproc: ask now.")', 1)),
+    ]
+    for name, mod in hook_plants:
+        cm = STOP_NOTE_RX.search(mod)
+        changed = dict(texts, stopnote=cm.group(0) if cm else "")
+        caught = bool(block) and mod != raw_hook and check_mode(changed) != mproblems
         print("%s  planted: %s" % ("ok " if caught else "BAD", name))
         fails += 0 if caught else 1
     # item 44: the hook's default changes (merge added) while the skills keep the old text

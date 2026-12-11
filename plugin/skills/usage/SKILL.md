@@ -38,13 +38,15 @@ On the session's PATH once the plugin is loaded. The agent may run all of these;
 | `devproc status` | the current task's mode, and who switched it on, when; a `mode lost:` line when TASK.md's `Mode:` line names a mode whose switch file is gone (since 0.2.34) |
 | `devproc pause "<reason>"` | from autonomous or unattended straight to step-gated (never up); tell the owner why. With a lost switch it records the lost mode as the previous one and sets the `Mode:` line to step-gated |
 | `devproc gate "<text>"` | a gate line in the current task's `DECISIONS.md` with the clock's time, marked as the agent's: for a gate with no click (auto-taken, a commit the mandate covers, a note). The hook writes every answered choice prompt's line itself |
-| `devproc ship --title T --body-file F [--base B] [--draft] [--merge] [--release V --notes N] [--dry-run]` | unattended end: push the task branch, then open its pull request; with `--merge` (the Range names merge) then fast-forward main (or B) on origin to that commit, no force; with `--release V --notes N` (the Range names release; needs `--merge`) then tag it vV, push the tag and create the GitHub release. One ask; options as two words each (`--base main`, not `--base=main`) |
+| `devproc ship --title T --body-file F [--base B] [--draft] [--merge] [--release V --notes N] [--dry-run]` | unattended end: push the task branch, then open its pull request; with `--merge` (the Range names merge) then fast-forward main (or B) on origin to that commit, no force; with `--release V --notes N` (the Range names release; needs `--merge`) then tag it vV, push the tag and create the GitHub release. One ask; options as two words each (`--base main`, not `--base=main`). Without `--merge`, ask "Approve merge (Recommended)" / "I review first" after it, never auto-taken (skill `/devproc:decision`) |
 | `devproc push [--dry-run]` | push the task branch only (asks) |
 | `devproc pr --title T --body-file F [--base B] [--draft] [--dry-run]` | open the pull request only (asks) |
 
 `devproc-unattended` is the old name of the same command.
 
 ## Choice prompts devproc reads
+
+Before a step that raises a prompt outside these (a Claude Code permission prompt, a guard ask, a subagent's probe), say it first: `EXPECTED APPROVAL: <what runs>, <where>, <why>` (since 0.2.37).
 
 A hook reads the owner's click. A typed answer (the free-text field) is never read as a switch or a go: ask again. The one exception is a typed Mandate answer that names a range: it becomes the Range (the Mode click still does the switch).
 
