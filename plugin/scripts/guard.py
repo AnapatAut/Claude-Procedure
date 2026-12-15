@@ -51,7 +51,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.37"
+VERSION = "0.2.38"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -1963,8 +1963,10 @@ def devproc_dir_up(cwd):
 UNATTENDED_COMMIT = ("devproc (unattended mode): commit refused: %s. In unattended mode a commit records exactly "
                      "what a clean /devproc:verify checked: every check exit 0 in the task's latest "
                      "run/verify-*/checks.tsv, and the files as that run's tree.txt recorded them at its start "
-                     "(`guard.py --tree-state .`). Stage the task's changes with explicit paths, run verify, fix what "
-                     "is red, then commit.")
+                     "(`guard.py --tree-state .`). The order: first stage the task's changes with explicit paths, "
+                     "then run verify (so tree.txt records the files as they will be committed, new files included), "
+                     "fix what is red, then commit "
+                     "(a new file staged after verify changes what tree.txt recorded, and the commit is refused).")
 NOT_DEVPROC = ":(exclude).claude/devproc"  # devproc's own task state and evidence change after a verify by design
 PARTIAL_COMMIT = {"-o", "--only", "-i", "--include", "--pathspec-from-file", "-p", "--patch", "--interactive"}
 
@@ -3048,11 +3050,135 @@ def cli_decisions(path):
     return 1 if problems else 0
 
 
+SPACING = re.compile(r"\s+")
+HUNK_HEAD = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def check_spacing(top):
+    """Item 59 (D-01, D-02, A-046): the lines of `git diff HEAD` (staged and unstaged, devproc's own state left out)
+    that changed only inside their spacing, as (path, line number in the new file, removed text, added text): in one
+    hunk, an added line whose text with all spacing removed equals a removed line's, while the two still differ with
+    their ends stripped, such as `moved = [` to `moved =[`. A change of indentation or trailing spacing alone is no
+    hit, so a re-indented block passes. A renamed file is compared with its old name (review round 1). A file git
+    treats as binary (by its bytes, or a `-diff` or `binary` attribute) is not read. Raises ScanError when git
+    fails."""
+    head = git(top, "rev-parse", "-q", "--verify", "HEAD^{commit}")
+    if head.returncode != 0:  # no commit yet: every line is new, nothing to compare with
+        return []
+    # review round 1: the user's config must not fuse hunks (diff.interHunkContext) or turn rename detection off; a
+    # quoted name (core.quotePath, or a quote, backslash or control character in it) is unquoted below. Round 2: nor
+    # send the diff through an external tool or a textconv filter, nor change the a/ b/ prefixes (diff.dstPrefix)
+    out = git_out(top, "diff", head.stdout.decode(errors="replace").strip(), "-U0", "--src-prefix=a/",
+                  "--dst-prefix=b/", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv",
+                  "--find-renames",
+                  "--ignore-submodules=all", "--", ".", NOT_DEVPROC)
+    hits, path, removed, added, in_hunk, n = [], "", [], [], False, 0
+
+    def flush():
+        old = {}
+        for r in removed:
+            old.setdefault(SPACING.sub("", r), []).append(r)
+        for k, a in added:
+            key = SPACING.sub("", a)
+            r = next((r for r in old.get(key, []) if r.strip() != a.strip()), None)
+            if r is not None:
+                hits.append((path, k, r, a))
+        del removed[:], added[:]
+
+    for raw in out.split("\n"):
+        if raw.startswith("diff --git "):
+            flush()
+            in_hunk = False
+            i = raw.rfind(" b/")
+            path = raw[i + 3:] if i >= 0 else ""
+        elif not in_hunk and raw.startswith("+++ "):
+            p = c_unquote(raw[4:].rstrip("\t"))
+            if p != "/dev/null":
+                path = p[2:] if p.startswith("b/") else p
+        elif raw.startswith("@@"):
+            flush()
+            m = HUNK_HEAD.match(raw)
+            in_hunk, n = m is not None, int(m.group(1)) if m else 0
+        elif in_hunk and raw.startswith("-"):
+            removed.append(raw[1:])
+        elif in_hunk and raw.startswith("+"):
+            added.append((n, raw[1:]))
+            n += 1
+    flush()
+    return hits
+
+
+C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def c_unquote(p):
+    """A path git wrote in C quotes (a name with a quote, a backslash or a control character; octal bytes) as
+    text; any other path as it is."""
+    if len(p) < 2 or p[0] != '"' or p[-1] != '"':
+        return p
+    out, s, i = bytearray(), p[1:-1], 0
+    while i < len(s):
+        if s[i] == "\\" and i + 1 < len(s) and s[i + 1] in C_ESCAPES:
+            out.append(C_ESCAPES[s[i + 1]])
+            i += 2
+        elif s[i] == "\\" and re.match(r"[0-7]{3}", s[i + 1:i + 4]):
+            out.append(int(s[i + 1:i + 4], 8))
+            i += 4
+        else:
+            out += s[i].encode("utf-8", "replace")
+            i += 1
+    return out.decode("utf-8", "replace")
+
+
+def spacing_allowed(path):
+    """D-03: the first cells of the Expected-changes rows in a task's DECISIONS.md whose change cell (the second)
+    starts with "spacing" (review round 1: a row that only mentions spacing allows nothing): a file such a cell
+    names may change only in its spacing. Raises OSError, UnicodeDecodeError."""
+    allowed, section, row = [], "", 0
+    with open(path, encoding="utf-8") as f:
+        for line in f.read().splitlines():
+            if line.startswith("## "):
+                section, row = line[3:].strip().lower(), 0
+            elif line.startswith("|") and section.startswith("expected changes"):
+                row += 1
+                cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+                if row > 2 and len(cells) > 1 and cells[1].lower().startswith("spacing"):
+                    allowed.append(cells[0])
+    return allowed
+
+
+def cli_spacing(a):
+    """/devproc:verify's `spacing` check: exit 0 clean, 1 a line changed only in its spacing that no
+    Expected-changes row allows, 2 could not run."""
+    try:
+        top = toplevel(a[0])
+        if not top:
+            print("devproc spacing check: could NOT run: not a git repo, or git failed")
+            return 2
+        hits = check_spacing(top)
+        allowed = spacing_allowed(a[1]) if len(a) == 2 else []
+    except (ScanError, OSError, UnicodeDecodeError, subprocess.SubprocessError) as e:
+        print("devproc spacing check: could NOT run: %s" % e)
+        return 2
+    bad = 0
+    for path, k, old, new in hits:
+        named = re.compile(r"(?<![\w./-])%s(?![\w./-])" % re.escape(path))
+        ok = any(named.search(cell) for cell in allowed)
+        bad += not ok
+        shown = re.sub(r"[\x00-\x1f\x7f]", lambda c: "\\x%02x" % ord(c.group(0)), path)  # round 2: no forged line
+        print("%s %s:%d: only its spacing changed: %r -> %r%s" % ("ALLOW" if ok else "BAD ", shown, k,
+              old.strip()[:80], new.strip()[:80], " (an Expected-changes row allows it)" if ok else ""))
+    print("devproc spacing check: %s" % ("%d line(s) changed only in their spacing" % bad if bad else "clean"))
+    return 1 if bad else 0
+
+
 def cli_main(a):
     """The command line and the hooks. guard.py run as a script calls it; so does launch.py (item 47), which
     imports this module so Python reads its compiled bytecode. Always ends with sys.exit."""
     if len(a) == 2 and a[0] == "--check-decisions":  # /devproc:verify: item 43
         sys.exit(cli_decisions(a[1]))
+    if len(a) in (2, 3) and a[0] == "--check-spacing":  # /devproc:verify: item 59
+        sys.exit(cli_spacing(a[1:]))
     if a[:1] == ["--version"]:
         print(VERSION); sys.exit(0)
     if a == ["--session-start"]:  # the SessionStart hook: a note when another PermissionRequest hook is registered,
@@ -3082,6 +3208,7 @@ def cli_main(a):
     if a:
         sys.stderr.write("usage: guard.py [--version | --scan-worktree DIR | --scan-unpushed DIR | "
                          "--scan-history DIR | --scan-text FILE | --tree-state DIR | --check-decisions FILE | "
+                         "--check-spacing DIR [DECISIONS.md] | "
                          "--foreign-permission-hooks DIR "
                          "| --session-start]\n"
                          "  with no arguments it runs as the PreToolUse hook: one event (JSON) on stdin\n")

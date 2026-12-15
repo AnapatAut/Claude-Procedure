@@ -96,9 +96,12 @@ def check(guide, skills, subs, prompts):
 MODE_FILES = {"decision": "skills/decision/SKILL.md", "start": "skills/start/SKILL.md", "mode": "skills/mode/SKILL.md",
               "rule": "templates/rules/10-modes.md", "guide": "skills/usage/SKILL.md",
               "verify": "skills/verify/SKILL.md", "rule30": "templates/rules/30-work.md", "close": "skills/close/SKILL.md",
-              "mistake": "skills/mistake/SKILL.md", "ledger": "scripts/mistakes.py", "stopnote": "scripts/unattended.py"}
+              "mistake": "skills/mistake/SKILL.md", "ledger": "scripts/mistakes.py", "stopnote": "scripts/unattended.py",
+              "refusal": "scripts/guard.py"}
 # review round 1 of item 56: the Stop hook's text is checked in its STOP_NOTE block only, not anywhere in the file
 STOP_NOTE_RX = re.compile(r"^STOP_NOTE = \(.*?\)$", re.M | re.S)
+# item 58: the guard's unattended commit refusal, checked in its UNATTENDED_COMMIT block only
+REFUSAL_RX = re.compile(r"^UNATTENDED_COMMIT = \(.*?\)$", re.M | re.S)
 # A key "decision/<anchor>" means the one line of skill decision that holds <anchor>: each safety condition must
 # sit in its own bullet, so moving it to another bullet or gutting the bullet is caught.
 AUTO = "decision/Autonomous is clean when"
@@ -245,6 +248,18 @@ MODE_MUST = [
     ("mistake", "A follow-up row of the same rule needs no ladder step", "mistake: a follow-up needs no step"),
     ("guide", "(`--next-id`, `--rule M-nn`;", "the guide names the ledger script's options"),
     ("ledger", "[--rule M-nn | --next-id]", "the script has the options the skills name"),
+    # item 58 (A-044): stage first, then verify, then commit; item 59 (A-046): verify's spacing check
+    ("refusal", "The order: first stage the task's changes with explicit paths, ", "the commit refusal: stage first"),
+    ("refusal", "then run verify (so tree.txt records the files as they will be committed, new files included)",
+     "the commit refusal: then verify"),
+    ("verify", "first stage the task's changes with explicit paths, then run verify, then commit",
+     "verify: stage first (A-044)"),
+    ("verify", "--check-spacing . <task's DECISIONS.md>", "verify runs the spacing check"),
+    ("verify", "recorded as the check `spacing`", "verify records spacing"),
+    ("verify", "whose change cell starts with \"spacing\", approved by the owner", "verify: how a meant spacing change passes"),
+    ("guide", "the spacing check (a line changed only inside its spacing is red)", "the guide names the spacing check"),
+    ("rule30", "no line changed only inside its spacing", "rule 30 names the spacing check"),
+    ("guide", "stage the task's changes first, then verify, then commit", "the guide: stage first"),
 ]
 # item 44: the default Range the skills name is the one the hook writes (unattended.py's DEFAULT_RANGE)
 DEFAULT_IN = ("start", "decision", "mode", "guide")
@@ -262,6 +277,8 @@ MODE_MUST_NOT = [
     ("start", "Ask the mode and the mandate in ONE choice prompt", "start always asks the Mandate"),
     # item 56: the old end of an unattended run without merge
     ("rule", "Without `--merge`, the owner reviews the pull request", "the rule leaves the merge to the owner again"),
+    # item 58: the refusal's old order (verify named before the order was clear)
+    ("refusal", "Stage the task's changes with explicit paths, run verify", "the refusal's old order"),
 ]
 
 
@@ -334,6 +351,9 @@ def main(argv):
     raw_hook = texts["stopnote"]
     sm = STOP_NOTE_RX.search(raw_hook)
     texts["stopnote"] = sm.group(0) if sm else ""  # no STOP_NOTE block: every stopnote text is reported missing
+    raw_guard = texts["refusal"]
+    rm = REFUSAL_RX.search(raw_guard)
+    texts["refusal"] = rm.group(0) if rm else ""  # no UNATTENDED_COMMIT block: every refusal text is reported missing
     dm = re.search(r'^DEFAULT_RANGE = "([^"]+)"', open(os.path.join(plugin, "scripts", "unattended.py"),
                                                       encoding="utf-8").read(), re.M)
     default = dm.group(1) if dm else "(no DEFAULT_RANGE in unattended.py)"
@@ -375,6 +395,11 @@ def main(argv):
     mplants.append(("the rule leaves the merge to the owner again", "rule", re.sub(
         r'Without `--merge`, ask "Approve merge \(Recommended\)".*?the owner reviews the pull request and merges locally\.',
         "Without `--merge`, the owner reviews the pull request and merges locally.", texts["rule"], count=1)))
+    # item 58: the refusal's old order put back
+    mplants.append(("the refusal's old order put back", "refusal", re.sub(
+        r"The order: first stage the task's changes with explicit paths, .*?then commit",
+        "Stage the task's changes with explicit paths, run verify, fix what is red, then commit",
+        texts["refusal"], count=1, flags=re.S)))
     for name, key, text in mplants:
         changed = dict(texts, **{key: text})
         caught = text != texts[key] and check_mode(changed) != mproblems
@@ -392,6 +417,19 @@ def main(argv):
         cm = STOP_NOTE_RX.search(mod)
         changed = dict(texts, stopnote=cm.group(0) if cm else "")
         caught = bool(block) and mod != raw_hook and check_mode(changed) != mproblems
+        print("%s  planted: %s" % ("ok " if caught else "BAD", name))
+        fails += 0 if caught else 1
+    # item 58: the same for the guard's refusal: renamed, and cut down while its old text sits on in a comment
+    rblock = rm.group(0) if rm else ""
+    guard_plants = [
+        ("UNATTENDED_COMMIT renamed", raw_guard.replace("UNATTENDED_COMMIT = (", "OLD_COMMIT = (", 1)),
+        ("UNATTENDED_COMMIT cut down, its text kept in a comment", raw_guard.replace(
+            rblock, "# " + rblock.replace("\n", "\n# ") + '\nUNATTENDED_COMMIT = ("devproc: commit refused: %s.")', 1)),
+    ]
+    for name, mod in guard_plants:
+        cm = REFUSAL_RX.search(mod)
+        changed = dict(texts, refusal=cm.group(0) if cm else "")
+        caught = bool(rblock) and mod != raw_guard and check_mode(changed) != mproblems
         print("%s  planted: %s" % ("ok " if caught else "BAD", name))
         fails += 0 if caught else 1
     # item 44: the hook's default changes (merge added) while the skills keep the old text

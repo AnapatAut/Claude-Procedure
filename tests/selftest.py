@@ -1756,7 +1756,7 @@ def privacy_cli(tmp, pushed, untracked):
     dcases.append(("decision times: no Gates section", ["--check-decisions", os.path.join(tmp, "decisions",
                                                                                          "no-gates.md")], 0, None))
     dcases.append(("decision times: missing file", ["--check-decisions", os.path.join(tmp, "nope.md")], 2, None))
-    return dcases + [("scan-text hit", ["--scan-text", t], 1, None),
+    return dcases + spacing_cli(tmp) + [("scan-text hit", ["--scan-text", t], 1, None),
             ("scan-text clean", ["--scan-text", ok], 0, None),
             ("scan-text stdin", ["--scan-text", "-"], 1, "owner " + PRIV + "\n"),
             ("scan-text missing file", ["--scan-text", os.path.join(tmp, "nope")], 2, None),
@@ -1766,6 +1766,124 @@ def privacy_cli(tmp, pushed, untracked):
             ("tree-state of a repo", ["--tree-state", b], 0, None),
             ("tree-state of a SHA-256 repo with no commit", ["--tree-state", sha256], 0, None),
             ("tree-state outside a repo: could not run", ["--tree-state", os.path.join(tmp, "nope")], 2, None)]
+
+
+SPACING_BASE = "x = 1\nmoved = [\n    1,\n]\ndef f():\n    return 2\ny = 3\nz = 4\n"
+
+
+def spacing_cli(tmp):
+    """Item 59 (D-01 to D-03, A-046): `--check-spacing DIR [DECISIONS.md]`. A line of `git diff HEAD` that changed
+    only inside its spacing is red (exit 1, the file and the new line number named); indentation or trailing
+    spacing alone, a real change, a line moved to another hunk and devproc's own state are not; an Expected-changes
+    row naming the file whose change cell starts with "spacing" lets it through. Review round 1: the user's
+    diff.interHunkContext, a staged rename, two files, quoted and odd file names, a tab. Each red case names what
+    it must report, so a crash does not count."""
+    base = os.path.join(tmp, "spacing")
+
+    def repo(name, new=None, stage=False, files=None, config=None, commit=True, tracked=None, mv=None):
+        d = os.path.join(base, name)
+        os.makedirs(d)
+        sh("git", "init", "-q", cwd=d)
+        for k, v in (config or {}).items():
+            sh("git", "config", k, v, cwd=d)
+        first = dict({"b.py": SPACING_BASE, os.path.join(".claude", "devproc", "n.md"): "a = [\n"}, **(tracked or {}))
+        for rel, text in first.items():
+            write(os.path.join(d, rel), text)
+        if commit:
+            sh("git", "add", "--", *first, cwd=d)
+            sh("git", "commit", "-qm", "base", cwd=d)
+        if mv:
+            sh("git", "mv", mv[0], mv[1], cwd=d)
+        if new is not None:
+            write(os.path.join(d, mv[1] if mv else "b.py"), new)
+        for rel, text in (files or {}).items():
+            write(os.path.join(d, rel), text)
+        if stage:
+            sh("git", "add", "--", mv[1] if mv else "b.py", *(files or {}), cwd=d)
+        return d
+
+    def decisions(name, row, section="Expected changes"):
+        p = os.path.join(base, name + ".md")
+        write(p, "# Decisions: t\n\n## %s\n\n| what | change | reason | approved by | date-time |\n"
+                 "|---|---|---|---|---|\n%s\n\n## Gates\n" % (section, row))
+        return p
+
+    silent = os.path.join(tmp, "spacing-silent.sh")  # a diff tool and a textconv filter that print nothing
+    write(silent, "#!/bin/sh\nexit 0\n")
+    os.chmod(silent, 0o755)
+    latin = os.path.join(base, "latin1.md")  # a DECISIONS.md that is not UTF-8
+    os.makedirs(base, exist_ok=True)
+    with open(latin, "wb") as f:
+        f.write(b"# Decisions: t\n\n## Expected changes\n\n| what | change |\n|---|---|\n| b.py | spacing \xe9 |\n")
+    inner = SPACING_BASE.replace("moved = [", "moved =[")
+    hit = "b.py:2: only its spacing changed"
+    allow_row = "| b.py | spacing: `moved =[` kept on purpose | r | owner | x |"
+    cases = [
+        ("spacing: inner change", [repo("inner", inner)], (1, hit)),
+        ("spacing: inner change staged", [repo("staged", inner, stage=True)], (1, hit)),
+        ("spacing: line number in a later hunk", [repo("later", SPACING_BASE.replace("y = 3", "y  = 3"))],
+         (1, "b.py:7: only its spacing changed")),
+        ("spacing: the second line of a hunk", [repo("second", SPACING_BASE.replace("y = 3\nz = 4", "y = 33\nz  = 4"))],
+         (1, "b.py:8: only its spacing changed")),
+        ("spacing: the user's diff config", [repo("config", inner, config={"diff.noprefix": "true",
+                                                                           "color.ui": "always"})], (1, hit)),
+        ("spacing: re-indented", [repo("indent", SPACING_BASE.replace("    return 2", "        return 2"))],
+         (0, "clean")),
+        ("spacing: trailing spaces", [repo("trailing", SPACING_BASE.replace("x = 1\n", "x = 1   \n"))], (0, "clean")),
+        ("spacing: a real change", [repo("real", SPACING_BASE.replace("moved = [", "moved = ("))], (0, "clean")),
+        ("spacing: a line moved to another hunk", [repo("moved", SPACING_BASE.replace("x = 1\n", "") + "x  = 1\n")],
+         (0, "clean")),
+        ("spacing: devproc's own state", [repo("own", files={".claude/devproc/n.md": "a =[\n"})], (0, "clean")),
+        # review round 1: the user's diff.interHunkContext fuses hunks: line numbers and pairing stay right
+        ("spacing: the user's interHunkContext, line number", [repo(
+            "ihc", SPACING_BASE.replace("x = 1", "x = 2").replace("y = 3", "y  = 3"),
+            config={"diff.interHunkContext": "5"})], (1, "b.py:7: only its spacing changed")),
+        ("spacing: the user's interHunkContext, no pairing across hunks", [repo(
+            "ihc2", SPACING_BASE.replace("x = 1\nmoved = [\n", "moved = [\nx  = 1\n"),
+            config={"diff.interHunkContext": "5"})], (0, "clean")),
+        ("spacing: a renamed file, staged", [repo("renamed", inner, stage=True, mv=("b.py", "n2.py"))],
+         (1, "n2.py:2: only its spacing changed")),
+        ("spacing: two files, the hit in the first", [repo(
+            "two", SPACING_BASE.replace("x = 1", "x = 2"), tracked={"a.py": "a = 1\nb = [\nc = 3\n"},
+            files={"a.py": "a = 1\nb = [\nc  = 3\n"})], (1, "a.py:3: only its spacing changed")),
+        ("spacing: a folder name with a space", [repo("space", tracked={"a b/c.py": SPACING_BASE},
+                                                      files={"a b/c.py": inner})],
+         (1, "a b/c.py:2: only its spacing changed")),
+        ("spacing: a file name git quotes", [repo("quoted", tracked={'q"x.py': SPACING_BASE},
+                                                  files={'q"x.py': inner})], (1, 'q"x.py:2: only its spacing changed')),
+        ("spacing: a non-ASCII file name", [repo("utf8", tracked={"é.py": SPACING_BASE},
+                                                 files={"é.py": inner})],
+         (1, "é.py:2: only its spacing changed")),
+        ("spacing: a tab inside the line", [repo("tab", SPACING_BASE.replace("x = 1", "x =\t1"))],
+         (1, "b.py:1: only its spacing changed")),
+        # review round 2: an external diff tool or a textconv filter in the user's config is not used; a newline in
+        # a name cannot forge an output line
+        ("spacing: the user's external diff tool", [repo("ext", inner, config={"diff.external": silent})],
+         (1, hit)),
+        ("spacing: the user's textconv filter", [repo("textconv", inner, files={".gitattributes": "*.py diff=empty\n"},
+                                                      config={"diff.empty.textconv": silent})], (1, hit)),
+        ("spacing: a newline in a file name", [repo("newline", tracked={"n\nl.py": SPACING_BASE},
+                                                    files={"n\nl.py": inner})],
+         (1, "n\\x0al.py:2: only its spacing changed")),
+        ("spacing: no commit yet", [repo("nocommit", commit=False)], (0, "clean")),
+        ("spacing: allowed by a row", [repo("allowed", inner), decisions("allow", allow_row)],
+         (0, "ALLOW b.py:2:")),
+        ("spacing: a row for another file", [repo("other", inner), decisions("other", allow_row.replace(
+            "| b.py |", "| sub/b.py |"))], (1, hit)),
+        ("spacing: a row without the word", [repo("noword", inner), decisions("noword", allow_row.replace(
+            "spacing: ", ""))], (1, hit)),
+        ("spacing: a row with an escaped pipe", [repo("pipe", inner), decisions("pipe", allow_row.replace(
+            "| b.py |", "| x \\| b.py |"))], (0, "ALLOW b.py:2:")),
+        ("spacing: a DECISIONS.md that is not UTF-8", [repo("latin", inner), latin], (2, "could NOT run")),
+        ("spacing: a row that only mentions spacing", [repo("mention", inner), decisions("mention", allow_row.replace(
+            "spacing: `moved =[` kept on purpose", "new check: red on inner spacing changes"))], (1, hit)),
+        ("spacing: a table outside Expected changes", [repo("rulings", inner), decisions(
+            "rulings", allow_row, section="Rulings")], (1, hit)),
+        ("spacing: not a repo", [os.path.join(tmp, "nope")], (2, "could NOT run")),
+        ("spacing: missing DECISIONS.md", [repo("missing", inner), os.path.join(base, "nope.md")],
+         (2, "could NOT run")),
+    ]
+    return [(label, ["--check-spacing"] + args, want, None) for label, args, want in cases]
 
 
 def main():
@@ -2265,8 +2383,10 @@ def run_cases(tmp, st):
               and need in r.stdout and "Traceback" not in r.stderr)
         bad += not ok
         extra += 1
+        # review round 2 of item 59: a guard crash is named on the red line, so guard-mutants never counts it a catch
+        crash = "Traceback | " if "Traceback" in r.stderr else ""
         print("%s  %-26s want=exit%d got=exit%d %s" % ("ok " if ok else "BAD", label, want, r.returncode,
-                                                      "" if ok else r.stdout.replace("\n", " | ")[:200]))
+                                                      "" if ok else crash + r.stdout.replace("\n", " | ")[:200]))
         stop(ok)
 
     # item 25, D-01: PermissionRequest hooks that are not devproc's (a fake HOME holds the user's files)

@@ -15,6 +15,8 @@
    - Every difference must be listed under "Expected changes" in `DECISIONS.md`. Anything else counts as a regression.
 5. `/devproc:verify`
    - Runs typecheck, tests, lint and build from `config.json`, plus `git status`, a leak scan and a failure-mode check.
+   - Since 0.2.38 it also flags a line that changed only inside its spacing (`moved = [` to `moved =[`), the check `spacing`.
+   - In unattended mode, stage the task's files first, then verify, then commit.
    - Raw output goes to `run/verify-<time>/`.
    - Any non-zero exit is red.
 6. `/devproc:present`
