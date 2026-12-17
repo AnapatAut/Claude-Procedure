@@ -71,13 +71,19 @@ MUTANTS = [
     ("kind none takes any key", '        if set(t) - {"kind"}:\n', '        if False:\n'),
     ("braces allowed in ids", ' or "{" in i or "}" in i or ', ' or '),
     ("empty Ticket line counts as none", '    if not val or "{{" in val:\n', '    if False:\n'),
-    ("post sends the original, not the scanned copy", 'return run(fill(t["postCommand"], id=ids[0], file=copy))',
-     'return run(fill(t["postCommand"], id=ids[0], file=f))'),
+    ("post sends the original, not the scanned copy", 'return run(fill(t[command], id=ids[0], file=copy))',
+     'return run(fill(t[command], id=ids[0], file=f))'),
     # item 35: --sha256
     ("post ignores --sha256", "                    if got != want:\n", "                    if False:\n"),
     ("post --sha256 not checked for hex", '                if not re.fullmatch(r"[0-9a-f]{64}", args[3]):\n',
      "                if False:\n"),
     ("post --sha256 not read", '            if len(args) == 4 and args[2] == "--sha256":', "            if False:"),
+    # item 42 (D-01): --done runs doneCommand
+    ("post --done not read", '            done = bool(args) and args[-1] == "--done"\n', "            done = False\n"),
+    ("post --done runs postCommand", '            command = "doneCommand" if done else "postCommand"\n',
+     '            command = "postCommand"\n'),
+    ("doneCommand not validated", ', ("doneCommand", {"id", "file"})):', "):"),
+    ("doneCommand an unknown key", '"postCommand", "doneCommand"}', '"postCommand"}'),
 ]
 
 

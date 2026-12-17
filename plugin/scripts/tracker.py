@@ -7,9 +7,11 @@ usage: tracker.py [--root DIR] COMMAND ...
   ref ID...              the items as tasks and posts name them: refFormat per id, joined by ", "
   subject ID...          the text a commit subject carries: commitSubject with {ref}
   read ID                run readCommand for one id (read-only lookup set up by the owner)
-  post ID FILE [--sha256 HEX]
+  post ID FILE [--sha256 HEX] [--done]
                          privacy-scan FILE, then run postCommand (only on the owner's go); with --sha256, post
-                         only if FILE's sha256 is HEX (the file the owner's Post click named)
+                         only if FILE's sha256 is HEX (the file the owner's Post click named); with --done, run
+                         doneCommand instead: the note and the item set Done in one write (the owner's close click
+                         for a shipped task, item 42)
   verify TASK_MD [BASE]  the Ticket: line parses; with BASE (an ancestor of HEAD), every commit subject on
                          HEAD's first-parent line since BASE names one of the task's items as a whole word
 IDs may be given as "3,4" or "3 4". Every id must fully match idPattern and must not start with "-".
@@ -36,7 +38,7 @@ DEFAULTS = {
                "commitSubject": "({ref})"},
     "none": {},
 }
-KEYS = {"kind", "idField", "idPattern", "refFormat", "commitSubject", "readCommand", "postCommand"}
+KEYS = {"kind", "idField", "idPattern", "refFormat", "commitSubject", "readCommand", "postCommand", "doneCommand"}
 TIMEOUT = 60
 
 
@@ -100,7 +102,7 @@ def validate(t):
         raise Bad("tracker.refFormat cannot hold a comma: the Ticket line separates items with commas")
     if placeholders(out["commitSubject"]) != ["ref"]:
         raise Bad("tracker.commitSubject must hold {ref} exactly once and no other {...}")
-    for k, need in (("readCommand", {"id"}), ("postCommand", {"id", "file"})):
+    for k, need in (("readCommand", {"id"}), ("postCommand", {"id", "file"}), ("doneCommand", {"id", "file"})):
         c = out.get(k)
         if c is None:
             continue
@@ -277,6 +279,10 @@ def main(argv):
                 raise NotSet("no readCommand in the tracker block")
             return run(fill(t["readCommand"], id=ids[0]))
         if cmd == "post":
+            # item 42 (D-01): --done last: post with doneCommand, the note and Done in one write
+            done = bool(args) and args[-1] == "--done"
+            if done:
+                args = args[:-1]
             want = None  # --sha256 HEX: the file must still be what the owner's Post click named (item 35)
             if len(args) == 4 and args[2] == "--sha256":
                 if not re.fullmatch(r"[0-9a-f]{64}", args[3]):
@@ -290,8 +296,9 @@ def main(argv):
             f = os.path.abspath(args[1])
             if not os.path.isfile(f):
                 raise Bad("not a file: %s" % args[1])
-            if not t.get("postCommand"):
-                raise NotSet("no postCommand in the tracker block")
+            command = "doneCommand" if done else "postCommand"
+            if not t.get(command):
+                raise NotSet("no %s in the tracker block" % command)
             guard = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
             # scan a private copy and post that same copy: the file cannot change between the two
             tmp = tempfile.mkdtemp(prefix="devproc-post-")
@@ -312,7 +319,7 @@ def main(argv):
                 if s.returncode != 0:
                     say("not posted: the privacy scan could NOT run (exit %d)" % s.returncode)
                     return 2
-                return run(fill(t["postCommand"], id=ids[0], file=copy))
+                return run(fill(t[command], id=ids[0], file=copy))
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
         raise Bad("unknown command %r" % cmd)

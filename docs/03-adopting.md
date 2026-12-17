@@ -43,7 +43,7 @@ A task links to tracker items by their ids. The `tracker` block in `.claude/devp
 
 What the tracker needs:
 - **A stable id per item.** Unique, never renumbered and never reused. This is `idField`. Never use an Order field or a row position: they change when items move, and they can hold the same numbers as the ids.
-- **A status** with Todo, In Progress and Done. devproc never sets Done: that stays the owner's call.
+- **A status** with Todo, In Progress and Done. devproc sets Done only on the owner's close click "Post, close, Done (devproc)", for a shipped task, through the tracker setting `doneCommand` (since 0.2.39); without that setting it never sets Done.
 - Optional: an Order field and an Owner line. devproc does not read them.
 
 The block:
@@ -119,6 +119,8 @@ In unattended mode, when the mandate's Range names merge (and release), steps 1 
   - It removes this directory's own marketplace and snapshots. Other directories are not touched, also when this directory is a copy of another. Uninstalling an original does remove the marketplace that its never-repaired copies borrow: repair those copies first.
 
 ## Test evidence (2026-12-08, version 0.2.27)
+
+0.2.39: the close is one click (items 36, 42). The agent may run `/devproc:close`; it asks one question for all the task's items. "Post, close, Done (devproc)" posts each item's note, closes the task (the hook writes `.claude/devproc/CLOSED` and the Status line) and sets each item Done in the same write when the task shipped. Done needs a tracker setting `doneCommand` in `config.json`, such as `["gh-board", "done", "{id}", "--note-file", "{file}", "--as", "<session name>"]`; without it the close never sets Done. The guard frees `CURRENT` only by the CLOSED record once it exists. A project that changed its own `10-modes.md` keeps it: copy the stop 3 and owner-question sentences from the diff the upgrade prints.
 
 0.2.38: `/devproc:verify` has a `spacing` check (item 59): `guard.py --check-spacing . <task's DECISIONS.md>` is red when a line of `git diff HEAD` changed only inside its spacing, such as `moved = [` to `moved =[` (an edit tool can drop a space unseen). Indentation or trailing spacing alone is no hit. A meant change passes with an Expected-changes row whose first cell names the file and whose change cell starts with "spacing". In unattended mode, stage the task's files first, then verify, then commit; the guard's refusal says that order (item 58).
 

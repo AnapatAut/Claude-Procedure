@@ -106,11 +106,21 @@ POST_LABEL = "Post (devproc)"
 # item 49: the close asks one question; this label is the post's go and the owner's word to mark the task closed
 # once the post's read-back shows the text
 POST_CLOSE_LABEL = "Post and close (devproc)"
+# items 36 + 42 (D-01): the same click, and each item whose line says `done` set Done (its task shipped)
+POST_CLOSE_DONE_LABEL = "Post, close, Done (devproc)"
+POST_LABELS = (POST_LABEL, POST_CLOSE_LABEL, POST_CLOSE_DONE_LABEL)
+# item 36 (D-01): closing with no post: a question with this header and label
+CLOSE_HEADER = "Close"
+CLOSE_LABEL = "Mark closed (devproc)"
 POSTPASS = os.path.join(".claude", "devproc", "POSTPASS")
-# the one line a Post question carries: devproc post: <id> sha256=<the file's sha256>
+# the record of the tasks the owner's close click closed (the guard frees CURRENT by it, item 36)
+CLOSED = os.path.join(".claude", "devproc", "CLOSED")
+# the lines a Post question carries, one per item: devproc post: <id> sha256=<the file's sha256>
 # item 51 (D-01): or devproc post: <id> file=run/<path>, the file in the task's run/ folder, hashed at the click
+# item 42 (D-01): ` done` at the end sets that item Done in the same write, when the task shipped
 POST_LINE = re.compile(r"(?m)^[ \t>*`-]*devproc post:[ \t]+([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]+"
-                       r"(?:sha256=([0-9a-f]{64})|file=(" + RUN_FILE + r"))[ \t`]*$")
+                       r"(?:sha256=([0-9a-f]{64})|file=(" + RUN_FILE + r"))([ \t]+done)?[ \t`]*$")
+STATUS_LINE = re.compile(r"(?m)^([ \t]*[-*][ \t]*\**Status\**[ \t]*:\**[ \t]*)[^\n]*$")
 MODE_LINE = re.compile(r"(?m)^([ \t]*[-*][ \t]*\**Mode\**[ \t]*:\**[ \t]*)[^\n]*$")
 RANGE_LINE = re.compile(r"(?m)^[ \t]*[-*][ \t]*\**Range\**[ \t]*:\**[ \t]*(\S[^\n]*)?$")
 RANGE_SUB = re.compile(r"(?m)^([ \t]*[-*][ \t]*\**Range\**[ \t]*:\**[ \t]*)[^\n]*$")
@@ -807,11 +817,13 @@ def gate_line(root, task, text):
             st = os.fstat(fd)
             # a file that does not end with a newline: start a line of its own
             ends_open = st.st_size > 0 and os.pread(fd, 1, st.st_size - 1) != b"\n"
-            os.write(fd, ("%s- %s %s\n" % ("\n" if ends_open else "", now(), " ".join(text.split()))).encode("utf-8"))
+            # review round 6: a name git gave that is not UTF-8 (a lone surrogate) is written as an escape, no crash
+            os.write(fd, ("%s- %s %s\n" % ("\n" if ends_open else "", now(), " ".join(text.split()))).encode(
+                "utf-8", "backslashreplace"))
         finally:
             os.close(fd)
         WRITTEN.append(text)
-    except OSError:
+    except (OSError, ValueError):  # review round 6: a line that cannot be written is left out, never a crash
         pass
 
 
@@ -1157,57 +1169,267 @@ def run_file_sha256(root, task, rel):
     return h.hexdigest()
 
 
+def task_baseline(root, task):
+    """The commit of the task's first baseline (line 2 of the oldest run/baseline-*.meta), or None."""
+    rdir = os.path.join(os.path.dirname(task_file(root, task)), "run")
+    try:
+        metas = sorted((os.path.getmtime(os.path.join(rdir, n)), n) for n in os.listdir(rdir)
+                       if n.startswith("baseline-") and n.endswith(".meta"))
+    except OSError:
+        return None
+    for _, n in metas:
+        try:  # review round 3: never through a link, never blocked by a FIFO
+            fd = os.open(os.path.join(rdir, n), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    continue
+                lines = os.read(fd, 4096).decode("utf-8", "replace").splitlines()
+            finally:
+                os.close(fd)
+        except OSError:
+            continue
+        if len(lines) > 1 and re.fullmatch(r"[0-9a-f]{40}", lines[1].strip()):
+            return lines[1].strip()
+    return None
+
+
+def done_command_set(root):
+    """True when config.json's tracker block has a doneCommand list (tracker.py checks its words)."""
+    try:
+        with open(os.path.join(root, ".claude", "devproc", "config.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        return False
+    t = cfg.get("tracker") if isinstance(cfg, dict) else None
+    return isinstance(t, dict) and isinstance(t.get("doneCommand"), list) and bool(t["doneCommand"])
+
+
+def shipped(root, task):
+    """item 42 (D-01, D-03): (True, "") when the task's work is in a pushed release, read from origin itself at the
+    click (`git ls-remote` on the URL `git push` uses): no tracked file is changed, HEAD is a commit after the task's
+    baseline, origin's default branch (the branch origin's HEAD names; main, else master, only when origin names
+    none) is at HEAD, and, when origin has `v*` tags, one of them is at HEAD (D-07: exact match, no history walk);
+    else (False, what is missing). No network, a slow origin, no origin URL or an origin folder inside the project:
+    not shipped, and the reason says so. Every git call shares one 20 s budget (review round 3), so the hook ends
+    inside its 30 s and says why. Limit (D-07): an origin the agent points at a repository of its own outside the
+    project counts."""
+    deadline = time.time() + 20
+    env = dict(clean_env(), GIT_TERMINAL_PROMPT="0")
+
+    def g(*args, cap=None):  # one git call within the time left (cap: at most that many seconds)
+        left = deadline - time.time()
+        if left <= 0.5:
+            raise subprocess.TimeoutExpired("git", 0)
+        # review round 5: a ref or path that is not UTF-8 is kept as escapes, never a crash with no note
+        return subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True,
+                              errors="surrogateescape", timeout=min(left, cap or left), env=env)
+    try:
+        return _shipped(root, task, g)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return False, "git did not answer in time, or could not run (%s)" % e.__class__.__name__
+
+
+def _shipped(root, task, g):
+    head = g("rev-parse", "--verify", "-q", "HEAD^{commit}").stdout.strip()
+    if not head:
+        return False, "the project has no commit"
+    if g("status", "--porcelain", "--untracked-files=no").stdout.strip():  # review round 2: work not committed
+        return False, "tracked files have changes that are not committed"
+    start = task_baseline(root, task)
+    if not start:
+        return False, "the task has no baseline .meta with its start commit"
+    if start == head:  # D-07: a plain compare; history walks follow replace refs and grafts made in this clone
+        return False, "HEAD %s holds no commit of the task (its baseline is %s)" % (head[:12], start[:12])
+    url = g("remote", "get-url", "--push", "origin").stdout.strip()
+    if not url:
+        return False, "there is no origin remote"
+    # review round 3: the URL as ls-remote will read it (insteadOf applied), then a local path checked; a URL that
+    # starts with - is never passed on as an option (get-url cannot read it, so `real` keeps it and it is refused)
+    real = g("ls-remote", "--get-url", url).stdout.strip() or url
+    if url.startswith("-") or real.startswith("-"):
+        return False, "origin's URL starts with -"
+    # review rounds 4-8: git decodes %xx, then drops a host part (file://x/..., file://[..]...) before it reads the
+    # path; rather than copy that parsing, only a plain file:///<path> is read, and any other file:// URL is no release
+    if real.startswith("file://"):
+        local = real[len("file://"):]
+        if not local.startswith("/") or "%" in local or "[" in local:
+            return False, "origin's file:// URL is not a plain file:///<path> (a host part, %xx or [ ])"
+    else:
+        local = None if "://" in real or re.match(r"[^/]*:", real) else real
+    if local is not None:  # a folder made inside the project is no release
+        path = os.path.realpath(os.path.join(root, local))  # a leading // is folded to / (case ds29)
+        if path == os.path.realpath(root) or path.startswith(os.path.realpath(root) + os.sep):
+            return False, "origin is a folder inside the project"
+    try:  # at most 10 s of the budget for the network
+        r = g("ls-remote", "--symref", url, "HEAD", "refs/heads/*", "refs/tags/v*", cap=10)
+    except subprocess.TimeoutExpired:
+        return False, "origin could not be read (no answer in time)"
+    if r.returncode != 0:
+        return False, "origin could not be read (git ls-remote: exit %d)" % r.returncode
+    refs, default = {}, None
+    for line in r.stdout.splitlines():
+        sha, _, ref = line.partition("\t")
+        if sha.startswith("ref: ") and ref == "HEAD":
+            default = sha[len("ref: "):].strip()
+        elif ref:
+            refs[ref] = sha
+    # review round 2: a HEAD origin names counts alone, even unborn; main or master only when it names none
+    base = next((b for b in ((default,) if default else ("refs/heads/main", "refs/heads/master")) if b in refs), None)
+    if not base:
+        return False, "origin has no default branch (its HEAD, main or master)"
+
+    # D-07: exact match, read from origin alone: its default branch is at HEAD, and when it has v* tags, one of
+    # them is at HEAD (an annotated tag's commit is its peeled line, refs/tags/v1^{}; a light tag's its own line)
+    if refs[base] != head:
+        return False, "origin's %s is at %s, not at HEAD %s (push it first)" % (base[len("refs/heads/"):],
+                                                                         refs[base][:12], head[:12])
+    # review round 5: ls-remote's pattern matches the end of a name (refs/tags/x/refs/tags/v9), so keep v* alone
+    tags = {ref[:-3] if ref.endswith("^{}") else ref for ref in refs if ref.startswith("refs/tags/v")}
+    if tags and head not in {refs.get(t + "^{}", refs.get(t)) for t in tags}:
+        return False, "no v* release tag on origin is at HEAD %s (tag and push the release first)" % head[:12]
+    return True, ""
+
+
+def close_task(root, task):
+    """item 36 (D-01): the owner's close click closes the task: the CLOSED record (task -> time and HEAD), which the
+    guard reads to free CURRENT, then TASK.md's Status line. Returns the Status text; raises OSError."""
+    head = git(root, "rev-parse", "--verify", "-q", "HEAD^{commit}") or "no-commit"
+    path = os.path.join(root, CLOSED)
+    record = {}
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                with os.fdopen(fd, encoding="utf-8") as f:
+                    fd = None
+                    data = json.load(f)
+                record = data if isinstance(data, dict) else {}
+        finally:
+            if fd is not None:
+                os.close(fd)
+    except (OSError, ValueError):
+        record = {}  # none yet, or unreadable: written new (S-1: never through a link)
+    at = now()
+    record[task] = {"at": at, "head": head}
+    write_json(path, record)
+    text = "closed %s at %s" % (at, head[:12])
+    tpath = task_file(root, task)
+    s = read_task(root, task)
+    if STATUS_LINE.search(s):
+        s = STATUS_LINE.sub(lambda m: m.group(1) + text, s, count=1)
+    else:  # under Ticket, else under the title (a last line with no newline gets one first)
+        if s and not s.endswith("\n"):
+            s += "\n"
+        for anchor in (r"(?m)^(- Ticket:[^\n]*\n)", r"\A([^\n]*\n)"):
+            if re.search(anchor, s):
+                s = re.sub(anchor, lambda m: m.group(1) + "- Status: " + text + "\n", s, count=1)
+                break
+        else:  # an empty TASK.md
+            s = "- Status: " + text + "\n"
+    try:
+        write_file(tpath, s)
+    except OSError as e:  # review round 1: the record already frees CURRENT; say what was and was not written
+        raise OSError("the CLOSED record names the task, but its Status line could not be written (%s)" % e)
+    return text
+
+
 def post_pass(root, question, label=POST_LABEL):
-    """Record the owner's Post click as a one-time pass for exactly the tracker post the question's line names
-    (the item id and the file's sha256); returns the note for the agent. Raises Refused."""
+    """Record the owner's Post click as a one-time pass for exactly the tracker posts the question's lines name (one
+    line per item: the id and the file's sha256, `done` when the item is to be set Done); returns the note for the
+    agent. With a close label the click also closes the task (item 36); with the Done label each `done` item whose
+    task shipped is set Done in its post's write (item 42). Raises Refused."""
     task = open_task(root)
     lines = POST_LINE.findall(question)
-    if len(lines) != 1:
-        raise Refused("the Post question must carry exactly one line `devproc post: <id> sha256=<the file's sha256>` "
-                      "or `devproc post: <id> file=run/<path>`")
-    item, sha, rel = lines[0]
-    if rel:  # item 51 (D-01): the file named in the task's run/ folder, hashed now
-        sha = run_file_sha256(root, task, rel)
+    if not lines:
+        raise Refused("the Post question must carry one line per item, `devproc post: <id> sha256=<the file's sha256>` "
+                      "or `devproc post: <id> file=run/<path>`, with ` done` after it for an item to set Done")
+    if len({ln[0] for ln in lines}) != len(lines):
+        raise Refused("the Post question names an item twice")
+    wants_done = [ln[0] for ln in lines if ln[3]]
+    if wants_done and label != POST_CLOSE_DONE_LABEL:
+        raise Refused("a line says `done`, but the answer was not \"%s\"" % POST_CLOSE_DONE_LABEL)
+    if label == POST_CLOSE_DONE_LABEL and not wants_done:
+        raise Refused("the answer was \"%s\", but no line says `done`" % POST_CLOSE_DONE_LABEL)
+    ok, why = shipped(root, task) if wants_done else (False, "")
+    if ok and not done_command_set(root):  # review round 2: a --done the tracker cannot run is no Done
+        ok, why = False, "the tracker setting doneCommand is not set in config.json"
+    posts = []
+    for item, sha, rel, done in lines:
+        if rel:  # item 51 (D-01): the file named in the task's run/ folder, hashed now
+            sha = run_file_sha256(root, task, rel)
+        posts.append({"id": item, "sha256": sha, "done": bool(done) and ok, "file": rel})
+    closes = label in (POST_CLOSE_LABEL, POST_CLOSE_DONE_LABEL)
     config = os.path.join(root, ".claude", "devproc", "config.json")
-    p = {"task": task, "id": item, "sha256": sha, "config": file_sha256(config), "at": now(),
-         "expires": int(time.time()) + PASS_SECONDS, "question": hashlib.sha256(question.encode()).hexdigest()}
+    p = {"task": task, "posts": [{k: e[k] for k in ("id", "sha256", "done")} for e in posts],
+         "config": file_sha256(config), "at": now(), "expires": int(time.time()) + PASS_SECONDS,
+         "question": hashlib.sha256(question.encode()).hexdigest(), "closes": closes}
     write_json(os.path.join(root, POSTPASS), p)  # S-1 (D-03)
+    closed = ""
+    if closes:
+        try:
+            closed = close_task(root, task)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            closed = "NOT closed: %s" % e
     tracker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tracker.py")
-    cmd = "python3 -I %s post %s FILE --sha256 %s" % (shlex.quote(tracker), item, sha)
-    gate_line(root, task, "post: \"%s\" for %s, file sha256 %s (the owner's Post answer, recorded by the hook; one "
-              "post, %d minutes%s)" % (label, item, sha[:12], PASS_SECONDS // 60,
-                                       "; and the task marked closed once the post's read-back shows the text"
-                                       if label == POST_CLOSE_LABEL else ""))
-    close = (" The owner's answer also marks the task closed: once the post ran and its read-back shows the text, "
-             "set the task's Status line to closed (skill close, step 5); if the post fails, do not." if
-             label == POST_CLOSE_LABEL else "")
-    return ("devproc: post pass recorded for %s (file sha256 %s). From the project's root, run exactly `%s` (FILE: "
-            "%s) as its own command within %d minutes: the guard lets that one post through once, without a second "
-            "ask; tracker.py still scans the text and refuses a file that changed.%s"
-            % (item, sha[:12], cmd, task_path(task, rel) if rel else "the file whose sha256 that is",
-               PASS_SECONDS // 60, close))
+    cmds = ["`python3 -I %s post %s FILE --sha256 %s%s` (FILE: %s)"
+            % (shlex.quote(tracker), e["id"], e["sha256"], " --done" if e["done"] else "",
+               task_path(task, e["file"]) if e["file"] else "the file whose sha256 that is") for e in posts]
+    gate_line(root, task, "post: \"%s\" for %s (the owner's Post answer, recorded by the hook; one post each, %d "
+              "minutes%s%s)" % (label, ", ".join("%s sha256 %s%s" % (e["id"], e["sha256"][:12],
+                                                                     " and Done" if e["done"] else "") for e in posts),
+                                PASS_SECONDS // 60, "; task %s" % closed if closes else "",
+                                "; no Done: %s" % why if wants_done and not ok else ""))
+    note = ("devproc: post pass recorded for %s. From the project's root, run exactly %s, each as its own command "
+            "within %d minutes: the guard lets each post through once, without a second ask; tracker.py still scans "
+            "the text and refuses a file that changed." % (", ".join(e["id"] for e in posts), "; then ".join(cmds),
+                                                           PASS_SECONDS // 60))
+    if wants_done and not ok:
+        note += " No item is set Done: %s; say so in the reply, the items stay as they are." % why
+    if closes:
+        note += (" The owner's click closed the task (%s; the hook wrote the CLOSED record and the Status line): do "
+                 "not set the Status line yourself. If a post fails, say so; the task stays closed." % closed
+                 if not closed.startswith("NOT") else " The close did not finish (%s): tell the owner." % closed)
+    return note
+
+
+def close_only(root, answer):
+    """item 36 (D-01): the "Mark closed (devproc)" click with no post: the hook closes the task."""
+    label = re.sub(r"\s*\(Recommended\)\s*$", "", answer.strip()) if isinstance(answer, str) else None
+    if label != CLOSE_LABEL:
+        return None
+    try:
+        task = open_task(root)
+        text = close_task(root, task)
+    except Refused as e:
+        return "devproc: the task was not closed: %s." % e
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "devproc: the close did not finish (%s): tell the owner." % e
+    gate_line(root, task, "close: \"%s\" (the owner's answer, recorded by the hook; task %s)" % (CLOSE_LABEL, text))
+    return ("devproc: the owner's click closed task %s (%s; the hook wrote the CLOSED record and the Status line): do "
+            "not set the Status line yourself." % (task, text))
 
 
 def post_note(root, posts):
     """The note for the Post questions in one choice prompt. Every Post answer first removes an earlier pass; then
     exactly one "Post (devproc)" pick gets a new pass."""
     labels = [re.sub(r"\s*\(Recommended\)\s*$", "", a.strip()) if isinstance(a, str) else None for _, a in posts]
-    picked = [q for (q, _), lab in zip(posts, labels) if lab in (POST_LABEL, POST_CLOSE_LABEL)]
+    picked = [(q, lab) for (q, _), lab in zip(posts, labels) if lab in POST_LABELS]
     try:
         gone = remove(root, POSTPASS)
     except OSError as e:
         return "devproc: the earlier post pass could not be removed (%s): no post pass recorded. Tell the owner." % e
     if len(posts) != 1 or len(picked) != 1:
-        return ("devproc: the Post answer was not \"%s\" or \"%s\", so no post pass was recorded%s; a post asks as "
-                "before, and the task stays open." % (POST_LABEL, POST_CLOSE_LABEL,
+        return ("devproc: the Post answer was not one of %s, so no post pass was recorded%s; a post asks as "
+                "before, and the task stays open." % (", ".join('"%s"' % k for k in POST_LABELS),
                                                       " and the earlier one was removed" if gone else ""))
     try:
-        return post_pass(root, picked[0].get("question") or "",
-                         POST_CLOSE_LABEL if POST_CLOSE_LABEL in labels else POST_LABEL)
+        return post_pass(root, picked[0][0].get("question") or "", picked[0][1])
     except Refused as e:
         return "devproc: no post pass recorded: %s. A post asks as before." % e
     except OSError as e:
         return "devproc: no post pass recorded: a file could not be read or written (%s). A post asks as before." % e
+    except subprocess.TimeoutExpired:  # review round 1: a slow git never ends the hook without a note
+        return "devproc: no post pass recorded: git did not answer in time. A post asks as before."
 
 
 def label_mode(answer):
@@ -1236,8 +1458,10 @@ def hook(raw):
     posts = [(q, answers.get(q.get("question"))) for q in questions
              if isinstance(q, dict) and q.get("header") == POST_HEADER]
     # the lines each kind of question writes itself when its switch or pass is recorded
+    closes = [answers.get(q.get("question")) for q in questions
+              if isinstance(q, dict) and q.get("header") == CLOSE_HEADER]
     special = {HEADER: ("mode:",), MANDATE_HEADER: ("mandate:",), PUSH_HEADER: ("push:", "commit+push:"),
-               POST_HEADER: ("post:",)}
+               POST_HEADER: ("post:",), CLOSE_HEADER: ("close:",)}
     cwd = ev.get("cwd") or os.getcwd()
     try:  # this runs on every choice prompt now: git missing or slow never breaks one
         root = devproc_root(cwd)
@@ -1247,7 +1471,7 @@ def hook(raw):
         return 0
     # item 43 (D-01): every other answered question gets its gate line, with the clock's time
     record_clicks(root, [q for q in questions if isinstance(q, dict) and q.get("header") not in special], answers)
-    if not given and not pushes and not mandates and not posts:
+    if not given and not pushes and not mandates and not posts and not closes:
         return 0
     before = len(WRITTEN)
     picked = [label_mode(a) for a in given if label_mode(a)]
@@ -1306,7 +1530,10 @@ def hook(raw):
             note = ("devproc: could not switch to %s mode: a file could not be written (%s). Check `devproc status`."
                     % (picked[0], e))
     notes = (([note] if note else []) + ([push_note(root, cwd, pushes)] if pushes else [])
-             + ([post_note(root, posts)] if posts else []))
+             + ([post_note(root, posts)] if posts else [])
+             + ([n for n in (close_only(root, a) for a in closes[:1]) if n] if not posts else
+                ["devproc: a Close question came with a Post question, so it was not read and the task was not "
+                 "closed by it: ask it alone, after every post ran."] if closes else []))
     # a question whose switch or pass was not recorded still gets its line (review round 1: one per question)
     own = WRITTEN[before:]
     record_clicks(root, [q for q in questions if isinstance(q, dict) and q.get("header") in special

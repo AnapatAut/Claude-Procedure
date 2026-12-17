@@ -51,7 +51,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.38"
+VERSION = "0.2.39"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -1601,6 +1601,10 @@ MANDATE_AGENT_SUBS = ("status", "pause", "push", "pr", "ship", "gate")
 # the owner's switch files in .claude/devproc/: unattended and autonomous mode, the record of a pause, and the
 # one-time pass for a push the owner clicked (item 25)
 SWITCH_FILES = ("UNATTENDED", "AUTONOMOUS", "PAUSED", "PUSHPASS", "POSTPASS", "RELEASEPASS")
+# item 36 (D-01): the record of the tasks the owner's close click closed, written by the choice-prompt hook only;
+# protected like the switch files, never deleted as stale
+CLOSED_FILE = "CLOSED"
+PROTECTED_FILES = SWITCH_FILES + (CLOSED_FILE,)
 # one-time passes from the owner's click: a push (item 25), a tracker post (item 35) or the GitHub release of a
 # commit+push click (item 49), 10 minutes each
 PASS_FILES = ("PUSHPASS", "POSTPASS", "RELEASEPASS")
@@ -1625,8 +1629,8 @@ MANDATE_DENY = ("devproc (modes): only the owner switches autonomous or unattend
                 "choice prompt with the header Mode (/devproc:mode). The agent may read the state (devproc status), "
                 "switch the task down to step-gated (devproc pause \"<reason>\"), write a gate line (devproc gate "
                 "\"<text>\"), and use `devproc ship`, `push` and `pr`, but not write, move or remove .claude/devproc/UNATTENDED, AUTONOMOUS, PAUSED, PUSHPASS, "
-                "POSTPASS or RELEASEPASS (the owner's push, post and release passes), or run any other subcommand "
-                "or the hook.")
+                "POSTPASS, RELEASEPASS (the owner's push, post and release passes) or CLOSED (the tasks the owner's "
+                "close click closed), or run any other subcommand or the hook.")
 
 
 def mandate_stale(dp, name="UNATTENDED"):
@@ -1649,8 +1653,17 @@ def mandate_stale(dp, name="UNATTENDED"):
             st = TASK_STATUS.search(f.read())
     except (OSError, ValueError):
         return True
-    return (not isinstance(m, dict) or not name or m.get("task") != name
-            or (st is not None and st.group(1).lower() != "open"))
+    if not isinstance(m, dict) or not name or m.get("task") != name:
+        return True
+    if st is not None and st.group(1).lower() != "open":
+        # item 36 (D-01): the close click closes the task at once; its own post pass stays for its posts
+        if path.endswith(os.sep + "POSTPASS") and m.get("closes") is True:
+            try:
+                return name not in closed_tasks(os.path.join(dp, CLOSED_FILE))
+            except (OSError, ValueError):
+                return True
+        return True
+    return False
 
 
 # item 33 (D-02): the mode a switch file holds, and TASK.md's Mode line (unattended.py's MODE_LINE)
@@ -1843,6 +1856,10 @@ def post_pass_allow(cmd, cwd):
     if not toks or toks[:2] != ["python3", "-I"]:
         return None
     toks = toks[:1] + toks[2:]
+    # item 42 (D-01): `--done` last, for an item the click set Done (its task shipped)
+    done = len(toks) == 8 and toks[7] == "--done"
+    if done:
+        toks = toks[:7]
     if len(toks) != 7 or toks[2] != "post" or toks[5] != "--sha256" or not re.fullmatch(r"[0-9a-f]{64}", toks[6]):
         return None
     own = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tracker.py"))
@@ -1857,16 +1874,42 @@ def post_pass_allow(cmd, cwd):
         return None
     with open(path, encoding="utf-8") as f:
         p = json.load(f)
-    if (not isinstance(p, dict) or p.get("id") != toks[3] or p.get("sha256") != toks[6]
-            or sha256_file(os.path.join(cwd, toks[4])) != toks[6]
+    # item 42 (D-01): one click may pass several posts, one per item, each once; an older pass holds one post
+    posts = p.get("posts") if isinstance(p, dict) and isinstance(p.get("posts"), list) else (
+        [{"id": p.get("id"), "sha256": p.get("sha256"), "done": False}] if isinstance(p, dict) else [])
+    entry = next((e for e in posts if isinstance(e, dict) and e.get("id") == toks[3]
+                  and e.get("sha256") == toks[6] and bool(e.get("done")) == done), None)
+    if (entry is None or sha256_file(os.path.join(cwd, toks[4])) != toks[6]
             or sha256_file(os.path.join(dp, "config.json")) != p.get("config")):
         return None
-    try:
-        os.remove(path)  # once (post): a pass that cannot be removed lets nothing through
+    rest = [e for e in posts if e is not entry]
+    try:  # once per post: a pass that cannot be removed or rewritten lets nothing through
+        os.remove(path)
+        if rest:
+            write_pass(dp, path, dict(p, posts=rest))
     except OSError:
         return None
-    return ("devproc: tracker post approved by the owner's Post click at %s (a one-time pass, now used; tracker.py "
-            "scans the text and checks the file's sha256)." % p.get("at"))
+    return ("devproc: tracker post%s approved by the owner's Post click at %s (a one-time pass for item %s, now used; "
+            "tracker.py scans the text and checks the file's sha256)." % (" and Done" if done else "", p.get("at"),
+                                                                          toks[3]))
+
+
+def write_pass(dp, path, data):
+    """Write a pass file again with the posts left (item 42): a new temp file in the devproc folder, renamed over
+    the path, so a link planted there is replaced, never followed."""
+    import tempfile  # here, not at the top: only a pass with posts left needs it, every tool call loads this file
+    fd, tmp = tempfile.mkstemp(prefix=".POSTPASS.", suffix=".devproc-tmp", dir=dp)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def release_pass_allow(cmd, cwd):
@@ -2307,8 +2350,8 @@ def mandate_cmd(cmd, cwd):
 
 
 # review round 1 of item 35 (S-1): spellings that name a protected file without writing its name plainly
-SWITCH_NAME_RX = re.compile(r"(?:^|/)(?:UNATTENDED|AUTONOMOUS|PAUSED|PUSHPASS|POSTPASS|RELEASEPASS)[^/\s]*$")
-SWITCH_CODE_RX = re.compile(r"devproc/(?:UNATTENDED|AUTONOMOUS|PAUSED|PUSHPASS|POSTPASS|RELEASEPASS)")
+SWITCH_NAME_RX = re.compile(r"(?:^|/)(?:UNATTENDED|AUTONOMOUS|PAUSED|PUSHPASS|POSTPASS|RELEASEPASS|CLOSED)[^/\s]*$")
+SWITCH_CODE_RX = re.compile(r"devproc/(?:UNATTENDED|AUTONOMOUS|PAUSED|PUSHPASS|POSTPASS|RELEASEPASS|CLOSED)")
 CURRENT_NAME_RX = re.compile(r"(?:^|/)CURRENT[)`]*$")
 CURRENT_CODE_RX = re.compile(r"devproc/CURRENT")
 # commands that print a path they are given: inside a substitution their output becomes another command's argument
@@ -2393,7 +2436,7 @@ def mandate_write(tool, tin, cwd):
     if tool in MANDATE_WRITE_TOOLS:
         p = tin.get("file_path") or tin.get("notebook_path") or ""
         full = os.path.realpath(os.path.join(cwd, os.path.expanduser(p)))
-        if os.path.basename(full).startswith(SWITCH_FILES) and full.split(os.sep)[-3:-1] == [".claude", "devproc"]:
+        if os.path.basename(full).startswith(PROTECTED_FILES) and full.split(os.sep)[-3:-1] == [".claude", "devproc"]:
             return MANDATE_DENY
         return None
     if tool == "Bash":
@@ -2402,7 +2445,8 @@ def mandate_write(tool, tin, cwd):
             if seg is None or switch_sub(seg, k) not in MANDATE_AGENT_SUBS:
                 return MANDATE_DENY
         # quotes can split a word (dev""proc) and a glob can stand for the folder (.claude/*/PUSHPASS)
-        near = (mentions(cmd, "devproc", "UNATTENDED", "AUTONOMOUS", "PAUSED", "PUSHPASS", "POSTPASS", "RELEASEPASS")
+        near = (mentions(cmd, "devproc", "UNATTENDED", "AUTONOMOUS", "PAUSED", "PUSHPASS", "POSTPASS", "RELEASEPASS",
+                         CLOSED_FILE)
                 or (os.sep + os.path.join(".claude", "devproc")) in os.path.realpath(cwd))
         if near:
             hits = protected_hits(cmd, cwd, SWITCH_NAME_RX, SWITCH_CODE_RX)
@@ -2448,7 +2492,37 @@ def current_held(dp):
     except OSError:
         return None
     status = st.group(1).lower() if st else "open"
+    # item 36 (D-01): once the owner's close click has written the CLOSED record, only the record closes a task (an
+    # edit of the Status line frees nothing); a project with no record yet reads the Status line, so a task closed
+    # by an older devproc does not hold CURRENT
+    record = os.path.join(dp, CLOSED_FILE)
+    if os.path.lexists(record):
+        try:
+            closed = closed_tasks(record)
+        except (OSError, ValueError):
+            return (name, "not readable as closed (the CLOSED record cannot be read)")
+        if name in closed and status == "closed":  # review round 2: a reopened task holds CURRENT again
+            return None
+        return (name, status if status != "closed" else "closed only by its Status line, not by the owner's click")
     return None if status == "closed" else (name, status)
+
+
+def closed_tasks(path):
+    """The task names in the CLOSED record (a JSON object: task name -> {at, head}). OSError, ValueError when it is
+    a link, not a regular file or not such an object."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+        f = os.fdopen(fd, encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+    with f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    return set(data)
 
 
 def is_current_path(path):
@@ -2495,9 +2569,18 @@ def current_write(tool, tin, cwd):
         sub = next((t for t in words[1:] if not t.startswith("-")), "") if first in ("git", "git.exe") else ""
         redirect = any(i > 0 and WRITE_REDIRECT.search(seg[i - 1]) for i in named)
         # code after -c/-e is refused because no interpreter is a reader; `grep -e devproc/CURRENT` only reads
-        if redirect or why or not (first in MANDATE_READERS or sub in MANDATE_GIT_READS):
+        if redirect or why or not (current_reader(words) or sub in MANDATE_GIT_READS):
             return CURRENT_DENY % held
     return None
+
+
+# item 36: a plain read of CURRENT that was refused, `T=$(< CURRENT)`, passes. No interpreter is a reader: awk and
+# sed readers were built and dropped (S-1, D-02: gawk's @include "inplace"; S-2, D-05: sed -n "$p" with a w script)
+def current_reader(words):
+    """True when a segment that names CURRENT only reads it."""
+    if words and base(words[0]) in MANDATE_READERS:
+        return True
+    return words[:1] == ["(<"] and len(words) == 2  # bash's `$(< FILE)`, as an assignment's value too
 
 
 def outward(cmd, cwd):

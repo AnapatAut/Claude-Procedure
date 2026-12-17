@@ -109,8 +109,8 @@ MUTANTS = [
     ("push pass without an open task", "    task = open_task(root)\n    lines = PUSH_LINE", '    task = "t"\n    lines = PUSH_LINE'),
     ("push to an unknown remote", '    if not urls:\n        raise Refused("there is no remote', '    if False:\n        raise Refused("there is no remote'),
     ("push gate line not written", '    gate_line(root, task, "push: ', '    (root, task, "push: '),
-    ("push pass never expires", '"at": now(), "expires": int(time.time()) + PASS_SECONDS,\n',
-     '"at": now(), "expires": int(time.time()) + 10 ** 6,\n'),
+    ("push pass never expires", '"fingerprint": fingerprint(cwd), "at": now(), "expires": int(time.time()) + PASS_SECONDS,\n',
+     '"fingerprint": fingerprint(cwd), "at": now(), "expires": int(time.time()) + 10 ** 6,\n'),
     # item 35 (D-02): Mode + Mandate in one prompt
     ("mandate header not checked", 'if isinstance(q, dict) and q.get("header") == MANDATE_HEADER]',
      'if isinstance(q, dict) and q.get("header") in (MANDATE_HEADER, HEADER)]'),
@@ -208,15 +208,15 @@ MUTANTS = [
      "            try:\n                note = set_mode(root, picked[0], cwd, \"the owner's choice prompt\")"),
     # item 35: the Post click pass
     ("post header not checked", 'if isinstance(q, dict) and q.get("header") == POST_HEADER]', "if isinstance(q, dict)]"),
-    ("post label not checked", "zip(posts, labels) if lab in (POST_LABEL, POST_CLOSE_LABEL)]", "zip(posts, labels) if lab]"),
+    ("post label not checked", "zip(posts, labels) if lab in POST_LABELS]", "zip(posts, labels) if lab]"),
     ("two Post questions accepted", "    if len(posts) != 1 or len(picked) != 1:", "    if not picked:"),
     ("another Post answer keeps the pass", "        gone = remove(root, POSTPASS)", "        gone = False"),
     ("post pass without an open task", "    task = open_task(root)\n    lines = POST_LINE", '    task = "t"\n    lines = POST_LINE'),
     ("post config not pinned", '"config": file_sha256(config)', '"config": None'),
-    ("post pass never expires", '"expires": int(time.time()) + PASS_SECONDS, "question": hashlib.sha256(question.encode()).hexdigest()}\n    write_json(os.path.join(root, POSTPASS)',
-     '"expires": int(time.time()) + 10 ** 6, "question": hashlib.sha256(question.encode()).hexdigest()}\n    write_json(os.path.join(root, POSTPASS)'),
+    ("post pass never expires", '"expires": int(time.time()) + PASS_SECONDS,\n         "question": hashlib.sha256(question.encode()).hexdigest(), "closes": closes}',
+     '"expires": int(time.time()) + 10 ** 6,\n         "question": hashlib.sha256(question.encode()).hexdigest(), "closes": closes}'),
     ("post gate line not written", '    gate_line(root, task, "post: ', '    (root, task, "post: '),
-    ("post note not given", "             + ([post_note(root, posts)] if posts else []))", "             + [])"),
+    ("post note not given", "             + ([post_note(root, posts)] if posts else [])\n", "             + []\n"),
     # item 35: commit + push in one click
     ("commit+push line not read", "    nexts = COMMIT_PUSH_LINE.findall(question)", "    nexts = []"),
     ("commit+push: two lines accepted", "    if len(lines) + len(nexts) != 1:", "    if not lines and not nexts:"),
@@ -285,15 +285,18 @@ MUTANTS = [
      '    path = os.path.join(os.path.realpath(root), ".claude", "devproc", "tasks", task, *rel.split("/"))',
      '    path = os.path.join(os.path.realpath(os.path.join(root, ".claude", "devproc", "tasks", task, "run")), '
      '*rel.split("/")[1:])'),
-    ("51: the open follows a link (round 1)", "fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)",
-     "fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)"),
-    ("51: the open blocks on a FIFO (round 1)", "fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)",
-     "fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)"),
+    ("51: the open follows a link (round 1)", "fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)\n"
+     "    except OSError:\n        raise Refused(", "fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)\n"
+     "    except OSError:\n        raise Refused("),
+    ("51: the open blocks on a FIFO (round 1)", "fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)\n"
+     "    except OSError:\n        raise Refused(", "fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)\n"
+     "    except OSError:\n        raise Refused("),
     ("51: a run/ entry that is not a regular file read", "not stat.S_ISREG(st.st_mode) or ", ""),
     ("51: a run/ file over 2 MiB read", " or st.st_size > RUN_FILE_MAX", ""),
     ("51: post file=run/<path> not read", '|file=(" + RUN_FILE', '|nofile=(" + RUN_FILE'),
     ("51: the post file not hashed", "        sha = run_file_sha256(root, task, rel)", "        sha = rel"),
-    ("51: the post file's path not in the note", "task_path(task, rel) if rel else", "rel if rel else"),
+    ("51: the post file's path not in the note", 'task_path(task, e["file"]) if e["file"] else',
+     'e["file"] if e["file"] else'),
     ("commit+push: checkout not checked", ' or git(cwd, "symbolic-ref", "--quiet", "HEAD") != full:', ":"),
     ("commit+push: next not recorded", '    if nxt:\n        p["next"] = nxt', '    if False:\n        p["next"] = nxt'),
     # items 39 + 41: ship --merge --release
@@ -391,9 +394,9 @@ MUTANTS = [
     ("49: a branch of the tag's name accepted",
      '                    or git(cwd, "rev-parse", "--verify", "-q", "refs/heads/" + tag) is not None):', "                    ):"),
     ("49: release pass kept on a new answer", "        gone = remove(root, RELEASEPASS) or gone", "        pass"),
-    ("49: the close label not read", "lab in (POST_LABEL, POST_CLOSE_LABEL)", "lab == POST_LABEL"),
-    ("49: the word to close given for Post alone", "POST_CLOSE_LABEL if POST_CLOSE_LABEL in labels else POST_LABEL",
-     "POST_CLOSE_LABEL"),
+    ("49: the close label not read", "zip(posts, labels) if lab in POST_LABELS]", "zip(posts, labels) if lab == POST_LABEL]"),
+    ("49: the word to close given for Post alone", "    closes = label in (POST_CLOSE_LABEL, POST_CLOSE_DONE_LABEL)\n",
+     "    closes = True\n"),
     # review round 1 of item 40
     ("stop: a line across read chunks split", "        parts = (f.read(step) + rest).split(b\"\\n\")\n",
      "        parts = f.read(step).split(b\"\\n\")\n"),
@@ -404,7 +407,80 @@ MUTANTS = [
     ("stop: the read limit not applied to the step", "        step = min(262144, pos, limit)\n",
      "        step = min(262144, pos)\n"),
     ("stop: an odd entry ends the read", '                c = msg.get("content") if isinstance(msg, dict) else None\n',
-     '                c = msg.get("content")\n'),]
+     '                c = msg.get("content")\n'),
+    # items 36 + 42 (D-01): the close click closes the task; Done only for a shipped task and the Done label
+    ("36: the close click does not close", "    closes = label in (POST_CLOSE_LABEL, POST_CLOSE_DONE_LABEL)\n",
+     "    closes = False\n"),
+    ("36: the record lacks the task", '    record[task] = {"at": at, "head": head}\n', ""),
+    ("36: an existing record dropped", "                record = data if isinstance(data, dict) else {}\n",
+     "                record = {}\n"),
+    ("36: a CLOSED link read", "        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)\n        try:\n"
+     "            if stat.S_ISREG(os.fstat(fd).st_mode):\n                with os.fdopen(fd, encoding=\"utf-8\") as f:\n",
+     "        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)\n        try:\n"
+     "            if stat.S_ISREG(os.fstat(fd).st_mode):\n                with os.fdopen(fd, encoding=\"utf-8\") as f:\n"),
+    ("36: the Status line not written", "        write_file(tpath, s)\n    except OSError as e:", "        pass\n    except OSError as e:"),
+    ("36: Mark closed not read", "    if label != CLOSE_LABEL:\n        return None\n", "    if True:\n        return None\n"),
+    ("36: any Close answer closes", "    if label != CLOSE_LABEL:\n        return None\n",
+     "    if not label:\n        return None\n"),
+    ("36: Mark closed on a task not open", "        task = open_task(root)\n        text = close_task(root, task)\n",
+     "        task = open(os.path.join(root, \".claude\", \"devproc\", \"CURRENT\")).read().strip()\n"
+     "        text = close_task(root, task)\n"),
+    ("42: an item named twice passes", "    if len({ln[0] for ln in lines}) != len(lines):\n", "    if False:\n"),
+    ("42: a done line without the Done label", "    if wants_done and label != POST_CLOSE_DONE_LABEL:\n", "    if False:\n"),
+    ("42: the Done label without a done line", "    if label == POST_CLOSE_DONE_LABEL and not wants_done:\n",
+     "    if False:\n"),
+    ("42: Done without the shipped check", '"done": bool(done) and ok,', '"done": bool(done),'),
+    ("42: HEAD behind origin counts as shipped", "    if refs[base] != head:", "    if False:"),
+    ("42: the release tag not checked", "    if tags and head not in {", "    if False and head not in {"),
+    ("42: no v* tags read as not shipped", "    if tags and head not in {", "    if head not in {"),
+    ("R3: a tag on a commit this clone lacks spoils the check",
+     '    if tags and head not in {refs.get(t + "^{}", refs.get(t)) for t in tags}:',
+     '    if tags and any(refs.get(t + "^{}", refs.get(t)) != head for t in tags):'),
+    # review round 5: only v* tags count, output that is not UTF-8 is read
+    ("R5: a non-v tag ending in refs/tags/v counts", 'ref.startswith("refs/tags/v")}', 'ref.startswith("refs/tags/")}'),
+    ("R5: output that is not UTF-8 read strictly", 'errors="surrogateescape", ', ""),
+    # review round 4 (D-07): the URL as ls-remote reads it, a %-encoded file:// path, a linked baseline .meta
+    ("R4: the URL not resolved as ls-remote reads it", '    real = g("ls-remote", "--get-url", url).stdout.strip() or url',
+     "    real = url"),
+    # review round 8: only a plain file:///<path> is read (replaces the round 4, 6 and 7 defects of the %-decoding
+    # and host-dropping code, which is gone)
+    ("R8: a file:// URL with a host part read", '        if not local.startswith("/") or "%" in local',
+     '        if "%" in local'),
+    ("R8: a file:// URL with %xx read", 'local.startswith("/") or "%" in local or "[" in local:',
+     'local.startswith("/") or "[" in local:'),
+    ("R8: a file:// URL with [ ] read", ' or "%" in local or "[" in local:', ' or "%" in local:'),
+    ("R6: a gate line encoded strictly", '"utf-8", "backslashreplace"))', '"utf-8"))'),
+    ("R4: a linked baseline .meta read", "            fd = os.open(os.path.join(rdir, n), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)",
+     "            fd = os.open(os.path.join(rdir, n), os.O_RDONLY | os.O_NONBLOCK)"),
+    ("R3: a URL inside the project without a leading dot allowed",
+     'None if "://" in real or re.match(r"[^/]*:", real) else real',
+     'None if "://" in real or re.match(r"[^/]*:", real) or not real.startswith((".", "/")) else real'),
+    ("R3: a URL starting with - allowed", '    if url.startswith("-") or real.startswith("-"):', "    if False:"),
+    # D-03: read from origin, its HEAD's branch first, and an annotated tag by its commit
+    ("D-03: origin's HEAD not read", '            default = sha[len("ref: "):].strip()\n', "            pass\n"),
+    ("D-03: origin unreachable read as shipped", '    if r.returncode != 0:\n        return False, "origin could not be read',
+     '    if False:\n        return False, "origin could not be read'),
+    # review round 2: the task's own committed work, an origin of its own, a doneCommand
+    ("R2: work not committed counted", '    if g("status", "--porcelain", "--untracked-files=no").stdout.strip():',
+     "    if False:"),
+    ("R2: HEAD at the baseline counted", "    if start == head:  # D-07", "    if False:  # D-07"),
+    ("R2: no baseline counted", '    if not start:\n        return False, "the task has no baseline',
+     '    if not start:\n        start = head\n    if False:\n        return False, "the task has no baseline'),
+    ("R2: no origin remote read as a path", '    if not url:\n        return False, "there is no origin remote"',
+     '    url = url or "origin"\n    if False:\n        return False, "there is no origin remote"'),
+    ("R2: an origin inside the project allowed", '            return False, "origin is a folder inside the project"',
+     "            pass"),
+    ("R2: Done without a doneCommand", "    if ok and not done_command_set(root):", "    if False:"),
+    ("D-03: no branch on origin read as shipped", "    if not base:\n        return False, \"origin has no default branch",
+     "    if not base:\n        return True, \"origin has no default branch"),
+    ("42: --done left out of the command", '" --done" if e["done"] else ""', '""'),
+    # review round 1: the Status line's place, and a Close question beside a Post question
+    ("36: the Status line not under Ticket", 'for anchor in (r"(?m)^(- Ticket:[^\\n]*\\n)", r"\\A([^\\n]*\\n)"):',
+     'for anchor in (r"\\A([^\\n]*\\n)",):'),
+    ("36: a last line with no newline not ended", '        if s and not s.endswith("\\n"):\n            s += "\\n"\n',
+     ""),
+    ("36: a Close beside a Post read", "for a in closes[:1]) if n] if not posts else", "for a in closes[:1]) if n] if True else"),
+]
 
 
 def sh(*a, cwd):
@@ -1547,12 +1623,13 @@ def cases(script):
         rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_))
         p = mandate(d, "POSTPASS")
         check("35 post click -> pass for that item and sha, config pinned", rc == 0 and p is not None
-              and p.get("id") == "32" and p.get("sha256") == sha_ and p.get("config") == cfg
+              and p.get("posts") == [{"id": "32", "sha256": sha_, "done": False}] and p.get("closes") is False
+              and p.get("config") == cfg
               and p.get("task") == "2026-12-04-item-9-x" and "post pass recorded for 32" in out
               and "post 32 FILE --sha256 " + sha_ in out, out)
         check("35 post pass: 10 minutes", p is not None and 590 <= p.get("expires", 0) - __import__("time").time() <= 600,
               str(p))
-        check("35 post click -> gate line", 'post: "Post (devproc)" for 32, file sha256 %s' % sha_[:12]
+        check("35 post click -> gate line", 'post: "Post (devproc)" for 32 sha256 %s (' % sha_[:12]
               in decisions_md(d), decisions_md(d)[-300:])
         rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_, picked="Not yet"))
         check("35 a later Not yet removes the post pass, said", rc == 0 and mandate(d, "POSTPASS") is None
@@ -1560,7 +1637,7 @@ def cases(script):
         d = project(root, "po2")
         rc, out = run(script, ["--hook"], d, post_ev(d, "post it"))
         check("35 no devproc post line -> no pass, said", rc == 0 and mandate(d, "POSTPASS") is None
-              and "exactly one line" in out, out)
+              and "one line per item" in out, out)
         d = project(root, "po3")
         rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_, n=2))
         check("35 two Post questions -> no pass", rc == 0 and mandate(d, "POSTPASS") is None, out)
@@ -1679,15 +1756,241 @@ def cases(script):
         d = project(root, "po8")
         rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_,
                                                      picked="Post and close (devproc) (Recommended)"))
-        check("49 Post and close -> the post pass, the note says to mark the task closed after the read-back", rc == 0
-              and (mandate(d, "POSTPASS") or {}).get("id") == "32" and "marks the task closed" in out
-              and "read-back" in out, out)
-        check("49 Post and close -> gate line with the close", 'post: "Post and close (devproc)" for 32' in
-              decisions_md(d) and "marked closed once the post's read-back" in decisions_md(d), decisions_md(d)[-300:])
+        # item 36 (D-01): the click closes the task itself: the CLOSED record and the Status line, written by the hook
+        p, rec, t = mandate(d, "POSTPASS") or {}, mandate(d, "CLOSED") or {}, task_md(d)
+        check("36 Post and close -> the post pass, the task closed at the click (record and Status line)", rc == 0
+              and [e.get("id") for e in p.get("posts", [])] == ["32"] and p.get("closes") is True
+              and "2026-12-04-item-9-x" in rec and re.search(r"(?m)^- Status: closed \S+ at [0-9a-f]{12}$", t)
+              and "The owner's click closed the task" in out and "do not set the Status line yourself" in out, out)
+        check("36 Post and close -> gate line with the close", 'post: "Post and close (devproc)" for 32' in
+              decisions_md(d) and "; task closed " in decisions_md(d), decisions_md(d)[-300:])
         d = project(root, "po9")
         rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_))
-        check("49 Post (devproc) alone -> a post pass, no word to close", rc == 0 and mandate(d, "POSTPASS") is not None
-              and "marks the task closed" not in out and "marked closed" not in decisions_md(d), out)
+        check("49 Post (devproc) alone -> a post pass, the task stays open", rc == 0
+              and mandate(d, "POSTPASS") is not None and mandate(d, "CLOSED") is None
+              and "- Status: open" in task_md(d) and "closed the task" not in out, out)
+        # items 36 + 42 (D-01): one click, one line per item; Done only for a shipped task and the Done label
+        two = "devproc post: 32 sha256=%s\ndevproc post: 33 sha256=%s" % (sha_, "cd" * 32)
+        d = project(root, "pm1")
+        rc, out = run(script, ["--hook"], d, post_ev(d, two, picked="Post and close (devproc)"))
+        p = mandate(d, "POSTPASS") or {}
+        check("42 two lines, one click -> one pass with both posts, each command named", rc == 0
+              and [(e.get("id"), e.get("sha256")) for e in p.get("posts", [])] == [("32", sha_), ("33", "cd" * 32)]
+              and "post 32 FILE --sha256 " + sha_ in out and "post 33 FILE --sha256 " + "cd" * 32 in out, out)
+        d = project(root, "pm2")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=%s\ndevproc post: 32 sha256=%s"
+                                                     % (sha_, "cd" * 32)))
+        check("42 the same item twice -> no pass, said", rc == 0 and mandate(d, "POSTPASS") is None
+              and "names an item twice" in out, out)
+        d = project(root, "pm3")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=%s done" % sha_,
+                                                     picked="Post and close (devproc)"))
+        check("42 a done line without the Done label -> no pass, not closed", rc == 0
+              and mandate(d, "POSTPASS") is None and mandate(d, "CLOSED") is None
+              and "but the answer was not" in out, out)
+        d = project(root, "pm4")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=" + sha_,
+                                                     picked="Post, close, Done (devproc)"))
+        check("42 the Done label with no done line -> no pass, not closed", rc == 0
+              and mandate(d, "POSTPASS") is None and mandate(d, "CLOSED") is None and "no line says" in out, out)
+
+        # D-03: shipped is read from origin itself (git ls-remote), so each project pushes to its bare origin
+        main_ = ("push", "-q", "origin", "HEAD:refs/heads/main")
+        tag1 = (("tag", "-a", "v0.1.0", "-m", "rel"), ("push", "-q", "origin", "v0.1.0"))
+        later = ("commit", "-q", "--allow-empty", "-m", "later")
+        for name, steps, want_done, says, what in (
+                ("ds1", (main_,) + tag1, True, None, "shipped (origin's main and a pushed tag hold HEAD)"),
+                ("ds2", tag1, False, "origin has no default branch", "no branch on origin"),
+                ("ds3", tag1 + (later, main_), False, "no v* release tag on origin is at HEAD",
+                 "the pushed tag is on an older commit"),
+                ("ds4", (main_,), True, None, "no v* tags on origin: its main is enough"),
+                ("ds5", (main_, later) + tag1, False, "not at HEAD", "HEAD not on origin's main"),
+                ("ds6", tag1 + (later, main_, ("tag", "-a", "v0.2.0", "-m", "local only")), False,
+                 "no v* release tag on origin is at HEAD", "the new tag not pushed (a failed tag push)"),
+                ("ds7", (("update-ref", "refs/remotes/origin/main", "HEAD"), ("tag", "-a", "v0.1.0", "-m", "x")), False,
+                 "origin has no default branch", "refs made in this clone only"),
+                ("ds8", (main_, later, ("push", "-q", "origin", "HEAD:refs/heads/trunk")), True, None,
+                 "origin's HEAD names trunk, main is behind"),
+                ("ds9", (main_, ("remote", "set-url", "origin", os.path.join(root, "gone.git"))), False,
+                 "origin could not be read", "origin unreachable"),
+                # review round 2: the task's own work, an origin of its own, a tracker that can set Done
+                ("ds10", (main_,) + tag1, False,
+                 "tracked files have changes that are not committed", "the task's work staged, not committed"),
+                ("ds11", (main_,) + tag1, False, "holds no commit of the task",
+                 "HEAD is the baseline (the last release, no task commit)"),
+                ("ds12", (main_,) + tag1 + (("remote", "remove", "origin"),), False, "there is no origin remote",
+                 "no origin remote"),
+                ("ds13", (main_,) + tag1 + (("clone", "-q", "--bare", ".", "inner.git"),
+                                             ("remote", "set-url", "origin", "./inner.git")), False,
+                 "origin is a folder inside the project", "origin a folder made inside the project"),
+                ("ds14", (main_,) + tag1, False, "doneCommand is not set", "shipped, but no doneCommand"),
+                ("ds15", (main_,) + tag1, False, "the task has no baseline", "no baseline .meta"),
+                # review round 3: a tag commit this clone lacks, a relative URL with no dot, a URL that is an option
+                ("ds16", (main_,) + tag1, True, None, "origin also has a tag on a commit this clone lacks"),
+                ("ds17", (main_,) + tag1 + (("clone", "-q", "--bare", ".", "inner.git"),
+                                             ("remote", "set-url", "origin", "inner.git")), False,
+                 "origin is a folder inside the project", "origin a relative folder inside the project, no dot"),
+                ("ds18", (main_,) + tag1, False, "origin's URL starts with -", "origin's URL starts with -"),
+                # review round 4 (D-07): a graft made in this clone, a URL rewritten twice, a %-encoded file:// path,
+                # a baseline .meta that is a link
+                ("ds19", (("push", "-q", "origin", "HEAD~1:refs/heads/main"), ("tag", "-a", "v0.1.0", "-m", "x", "HEAD~1"),
+                          ("push", "-q", "origin", "v0.1.0"), ("replace", "--graft", "HEAD~1", "HEAD")), False,
+                 "not at HEAD", "a graft makes HEAD look like the pushed history"),
+                ("ds20", (main_,) + tag1 + (("clone", "-q", "--bare", ".", os.path.join("sub", "x.git")),
+                                             ("remote", "set-url", "origin", "https://a.invalid/x.git")), False,
+                 "origin is a folder inside the project", "a pushInsteadOf, then an insteadOf, to a folder inside"),
+                ("ds21", (main_,) + tag1 + (("clone", "-q", "--bare", ".", "inner.git"),), False,
+                 "is not a plain file:///", "a %-encoded file:// URL to a folder inside"),
+                ("ds22", (main_,) + tag1, False, "the task has no baseline", "the baseline .meta is a link"),
+                # review round 5: a non-v tag whose name ends in refs/tags/v..., a branch name that is not UTF-8
+                ("ds23", (("tag", "-a", "v0.1.0", "-m", "x", "HEAD~1"), ("push", "-q", "origin", "v0.1.0"), main_,
+                          ("tag", "x/refs/tags/v9"), ("push", "-q", "origin", "x/refs/tags/v9")), False,
+                 "no v* release tag on origin is at HEAD", "only a non-v tag ending in refs/tags/v9 at HEAD"),
+                ("ds24", (main_,) + tag1 + (("push", "-q", "origin", "HEAD:" + os.fsdecode(b"refs/heads/x\xff")),),
+                 True, None, "origin has a branch whose name is not UTF-8"),
+                # review round 6: origin's HEAD names a branch that is not UTF-8 and is behind; a %FF file:// URL
+                ("ds25", tag1 + (("push", "-q", "origin", "HEAD~1:" + os.fsdecode(b"refs/heads/x\xff")),), False,
+                 "not at HEAD", "origin's default branch is not UTF-8 and behind HEAD"),
+                ("ds26", (main_,) + tag1 + (("clone", "-q", "--bare", ".", "inner.git"),), False,
+                 "is not a plain file:///", "a %FF file:// URL through a link to a folder inside"),
+                # review round 7: a file:// URL with a host part, which git drops
+                ("ds27", (main_,) + tag1 + (("clone", "-q", "--bare", ".", "inner.git"),), False,
+                 "is not a plain file:///", "a file://..<path> URL to a folder inside"),
+                # review round 8: brackets in a file:// URL, a path that starts with //
+                ("ds28", (main_,) + tag1 + (("clone", "-q", "--bare", ".", "inner.git"),), False,
+                 "is not a plain file:///", "a file:///a@[b]<path> URL to a folder inside"),
+                ("ds29", (main_,) + tag1 + (("clone", "-q", "--bare", ".", "inner.git"),), False,
+                 "origin is a folder inside the project", "a file:////<path> URL (a leading //) to a folder inside")):
+            d = project(root, name)
+            base_ = rev(d, "HEAD")
+            os.makedirs(os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x", "run"), exist_ok=True)
+            with open(os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x", "run",
+                                   "baseline-x.meta"), "w") as fh:
+                fh.write("2026-12-04T10:00:00+07:00\n%s\n0\ncommand: x\nexit: 0\n" % base_)
+            if name != "ds14":
+                with open(os.path.join(d, ".claude", "devproc", "config.json"), "w") as fh:
+                    json.dump({"tracker": {"kind": "github-project", "doneCommand": ["x", "{id}", "{file}"]}}, fh)
+            if name != "ds11":  # the task's own commit after its baseline
+                with open(os.path.join(d, "work.txt"), "w") as fh:
+                    fh.write("work\n")
+                sh("git", "add", "work.txt", cwd=d)
+                sh("git", "commit", "-q", "-m", "task work", cwd=d)
+            if name == "ds15":
+                os.remove(os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x", "run", "baseline-x.meta"))
+            if name == "ds10":  # a staged change left after the push
+                with open(os.path.join(d, "work.txt"), "w") as fh:
+                    fh.write("more work\n")
+                sh("git", "add", "work.txt", cwd=d)
+            for step in steps:
+                sh("git", *step, cwd=d)
+            if name == "ds8":
+                sh("git", "--git-dir", d + ".git", "symbolic-ref", "HEAD", "refs/heads/trunk", cwd=root)
+            if name == "ds16":  # another clone pushes a tag on a commit this clone never fetched
+                sh("git", "clone", "-q", d + ".git", d + "-other", cwd=root)
+                sh("git", "commit", "-q", "--allow-empty", "-m", "elsewhere", cwd=d + "-other")
+                sh("git", "tag", "-a", "v0.0.9", "-m", "elsewhere", cwd=d + "-other")
+                sh("git", "push", "-q", "origin", "v0.0.9", cwd=d + "-other")
+            if name == "ds20":  # push URL https://b.invalid/x.git, which ls-remote reads as the folder sub/x.git
+                sh("git", "config", "url.https://b.invalid/.pushInsteadOf", "https://a.invalid/", cwd=d)
+                sh("git", "config", "url.%s/.insteadOf" % os.path.join(d, "sub"), "https://b.invalid/", cwd=d)
+            if name == "ds21":  # the project folder's first letter written as %64 ("d")
+                sh("git", "remote", "set-url", "origin", "file://%s/%%64%s/inner.git" % (root, name[1:]), cwd=d)
+            if name == "ds25":  # origin's HEAD names the branch x<0xff>
+                sh("git", "--git-dir", d + ".git", "symbolic-ref", "HEAD", os.fsdecode(b"refs/heads/x\xff"), cwd=root)
+            if name == "ds26":  # a link outside the project, named l<0xff>, to inner.git; the URL spells it %FF
+                os.symlink(os.path.join(d, "inner.git"), os.path.join(root, os.fsdecode(b"ds26-l\xff")))
+                sh("git", "remote", "set-url", "origin", "file://%s/ds26-l%%FF" % root, cwd=d)
+            if name == "ds27":  # git reads the path from the first / and drops the host part ".."
+                sh("git", "remote", "set-url", "origin", "file://..%s/inner.git" % d, cwd=d)
+            if name == "ds28":  # git skips a bracketed host part
+                sh("git", "remote", "set-url", "origin", "file:///a@[b]%s/inner.git" % d, cwd=d)
+            if name == "ds29":  # a path that starts with //, read as /
+                sh("git", "remote", "set-url", "origin", "file:///%s/inner.git" % d, cwd=d)
+            if name == "ds22":  # the only baseline .meta is a link to a file outside the task
+                meta_ = os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x", "run", "baseline-x.meta")
+                os.rename(meta_, os.path.join(d, "outside.meta"))
+                os.symlink(os.path.join(d, "outside.meta"), meta_)
+            if name == "ds18":  # git config will not take a value that starts with -, so the file is edited
+                cfg_ = os.path.join(d, ".git", "config")
+                with open(cfg_) as fh:
+                    text_ = fh.read()
+                with open(cfg_, "w") as fh:
+                    fh.write(re.sub(r"(?m)^(\s*url = ).*$", r"\1-x", text_, count=1))
+            rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 sha256=%s done" % sha_,
+                                                         picked="Post, close, Done (devproc) (Recommended)"))
+            p = mandate(d, "POSTPASS") or {}
+            done = [e.get("done") for e in p.get("posts", [])]
+            ok = rc == 0 and done == [want_done] and "2026-12-04-item-9-x" in (mandate(d, "CLOSED") or {})
+            if want_done:
+                ok = ok and "--sha256 %s --done`" % sha_ in out and "No item is set Done" not in out
+            else:
+                ok = ok and "--done" not in out and "No item is set Done: " in out and says in out
+            if name == "ds25":  # review round 6: the click's gate line is written, the name as an escape
+                dec_ = os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x", "DECISIONS.md")
+                ok = ok and os.path.isfile(dec_) and "x\\udcff is at" in open(dec_, encoding="utf-8").read()
+            check("42 Done label, %s -> %s" % (what, "done" if want_done else "no Done, said"), ok, out)
+        # item 36 (D-01): "Mark closed (devproc)" with no post; any other answer closes nothing
+        def close_ev(d, picked):
+            q = {"question": "Mark the task closed?", "header": "Close",
+                 "options": [{"label": "Mark closed (devproc)"}, {"label": "Not yet"}]}
+            return json.dumps({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": d,
+                               "tool_input": {"questions": [q]},
+                               "tool_response": {"questions": [q], "answers": {q["question"]: picked}}})
+        d = project(root, "cl1")
+        rc, out = run(script, ["--hook"], d, close_ev(d, "Mark closed (devproc) (Recommended)"))
+        check("36 Mark closed -> record, Status line, gate line", rc == 0
+              and "2026-12-04-item-9-x" in (mandate(d, "CLOSED") or {})
+              and re.search(r"(?m)^- Status: closed \S+ at [0-9a-f]{12}$", task_md(d))
+              and 'close: "Mark closed (devproc)"' in decisions_md(d) and "closed task" in out, out)
+        d = project(root, "cl2")
+        rc, out = run(script, ["--hook"], d, close_ev(d, "Not yet"))
+        check("36 Close question, Not yet -> nothing closed, the answer recorded", rc == 0
+              and mandate(d, "CLOSED") is None and "- Status: open" in task_md(d)
+              and 'Close: "Not yet"' in decisions_md(d), out)
+        d = project(root, "cl3")
+        outside = os.path.join(root, "cl3-outside.json")
+        with open(outside, "w") as fh:
+            fh.write('{"keep": 1}\n')
+        os.symlink(outside, os.path.join(d, ".claude", "devproc", "CLOSED"))
+        rc, out = run(script, ["--hook"], d, close_ev(d, "Mark closed (devproc)"))
+        with open(outside) as fh:
+            kept = fh.read()
+        check("36 a CLOSED link -> replaced by a file, its target untouched (S-1)", rc == 0
+              and not os.path.islink(os.path.join(d, ".claude", "devproc", "CLOSED"))
+              and set(mandate(d, "CLOSED") or {}) == {"2026-12-04-item-9-x"} and kept == '{"keep": 1}\n', out)
+        d = project(root, "cl4")
+        with open(os.path.join(d, ".claude", "devproc", "CLOSED"), "w") as fh:
+            fh.write('{"2026-12-01-older": {"at": "x", "head": "y"}}\n')
+        rc, out = run(script, ["--hook"], d, close_ev(d, "Mark closed (devproc)"))
+        check("36 an existing record keeps its tasks", rc == 0
+              and set(mandate(d, "CLOSED") or {}) == {"2026-12-01-older", "2026-12-04-item-9-x"}, out)
+        # review round 1: a TASK.md with no Status line gets one under Ticket, else under the title (a last line
+        # with no newline included); a Close question in the same prompt as a Post question closes nothing
+        for name, text, want in (
+                ("cl6", "# Task: t\n- Ticket: item 3\nScope.\n", r"\A# Task: t\n- Ticket: item 3\n- Status: closed \S+ at "
+                 r"[0-9a-f]{12}\nScope\.\n\Z"),
+                ("cl7", "# Task: t", r"\A# Task: t\n- Status: closed \S+ at [0-9a-f]{12}\n\Z")):
+            d = project(root, name)
+            task_md(d, text)
+            rc, out = run(script, ["--hook"], d, close_ev(d, "Mark closed (devproc)"))
+            check("36 no Status line (%s) -> the Status line %s" % (
+                "a Ticket line" if name == "cl6" else "a title with no newline",
+                "under Ticket" if name == "cl6" else "under the title"), rc == 0 and re.search(want, task_md(d)),
+                  task_md(d) + out)
+        d = project(root, "cl8")
+        both = json.loads(post_ev(d, "devproc post: 32 sha256=" + sha_))
+        cq = json.loads(close_ev(d, "Mark closed (devproc)"))["tool_input"]["questions"][0]
+        both["tool_input"]["questions"].append(cq)
+        both["tool_response"]["questions"].append(cq)
+        both["tool_response"]["answers"][cq["question"]] = "Mark closed (devproc)"
+        rc, out = run(script, ["--hook"], d, json.dumps(both))
+        check("36 Post and Close in one prompt -> the post pass, the Close not read, said", rc == 0
+              and (mandate(d, "POSTPASS") or {}).get("closes") is False and mandate(d, "CLOSED") is None
+              and "- Status: open" in task_md(d) and "came with a Post question" in out, out)
+        d = project(root, "cl5", status="closed 2026-12-05T10:00:00+07:00 at abc")
+        rc, out = run(script, ["--hook"], d, close_ev(d, "Mark closed (devproc)"))
+        check("36 Mark closed on a task that is not open -> not closed again, said", rc == 0
+              and mandate(d, "CLOSED") is None and "not open" in out, out)
 
         # item 51 (D-01): git ids as their first 12 characters; the notes and the close file named in the task's run/
         def run_dir(d, *files):
@@ -1764,9 +2067,9 @@ def cases(script):
         rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 file=run/close-1/close.md"))
         p = mandate(d, "POSTPASS")
         check("51 post line with file=run/<path> -> a post pass with that file's sha256, the note names its path",
-              rc == 0 and p is not None and p.get("id") == "32"
-              and p.get("sha256") == sha_of(os.path.join(r_dir, "close-1", "close.md"))
-              and "--sha256 " + p.get("sha256", "-") in out
+              rc == 0 and p is not None and [e.get("id") for e in p.get("posts", [])] == ["32"]
+              and p["posts"][0].get("sha256") == sha_of(os.path.join(r_dir, "close-1", "close.md"))
+              and "--sha256 " + p["posts"][0].get("sha256", "-") in out
               and "FILE: .claude/devproc/tasks/2026-12-04-item-9-x/run/close-1/close.md)" in out, out)
         d = project(root, "sp2")
         r_dir = run_dir(d)

@@ -212,12 +212,26 @@ MODE_MUST = [
     # item 49: a release in one Push click; the close's post and "mark closed" in one question
     ("decision", "add `tag=v<X>` to the line, and `notes=run/<file>` after it", "decision: the release click"),
     ("decision", "`gh release create v<X> --verify-tag --notes-file <file>`", "decision: the release command"),
-    ("decision", "`Post and close (devproc)` (Recommended: post, then mark the task closed", "decision: post and close"),
-    ("close", "ask one Post question with the options `Post and close (devproc)` (Recommended)", "close: one question"),
-    ("close", "set the Status line only after the post ran and its read-back showed the text", "close: after the read-back"),
+    # items 36 + 42 (0.2.39): one close click for all items closes the task (the hook writes it) and sets Done
+    ("decision", "`Post, close, Done (devproc)` (Recommended when shipped)", "decision: post, close, Done"),
+    ("decision", "it writes the CLOSED record and the Status line itself (never the agent)", "decision: the hook closes"),
+    ("close", "Ask one **Post question** for all items", "close: one question"),
+    ("close", "`Post, close, Done (devproc)` (Recommended when shipped)", "close: post, close, Done"),
+    ("close", "The hook closes the task at the click", "close: the hook closes"),
+    ("close", "Never set the Status line yourself", "close: never the Status line"),
+    ("close", "only the owner's \"Post, close, Done (devproc)\" click does, and only for a shipped task",
+     "close: Done only by the click"),
     ("rule", "a release is one Push click (commit, tag, push and the GitHub release)", "the rule: a release in one click"),
     ("guide", "add `tag=v<X> notes=run/<notes file>` to the line", "the guide: the release click"),
-    ("guide", "`Post and close (devproc)` (post, then mark the task closed", "the guide: post and close"),
+    ("guide", "`Post, close, Done (devproc)`, `Post and close (devproc)`, `Post (devproc)` and `Not yet`",
+     "the guide: the close click's options"),
+    ("guide", "**Tracker setting `doneCommand`**", "the guide: doneCommand"),
+    ("guide", "| `/devproc:close` | owner or agent |", "the guide: the agent may run close"),
+    ("rule", "an item is set Done only by the owner's close click", "the rule: Done only by the close click"),
+    # review round 1 of items 36 + 42: the Close question alone, after the posts; CLOSED named in the rule
+    ("close", "never in the prompt of a Post question: the hook does not read it there", "close: the Close question alone"),
+    ("rule", "`RELEASEPASS` or `CLOSED` yourself (the guard refuses it)", "the rule: CLOSED never written"),
+    ("close", "The hook reads origin itself at the click (`git ls-remote`)", "close: shipped read from origin"),
     # item 33 (D-01): a lost mode switch is said, and the agent stops working as if the mode were on
     ("rule", "A lost switch (TASK.md's `Mode:` line names autonomous or unattended, but the switch file is gone",
      "the rule: a lost switch"),
@@ -236,7 +250,7 @@ MODE_MUST = [
     ("rule", "(\"all green\" and what ran, when all passed; numbers only for a check that is red or did not run)",
      "the rule: all green"),
     ("rule", "option descriptions of a few words, only what the label does not say", "the rule: short descriptions"),
-    ("close", "its line names the draft as `file=run/close-<YYYYMMDD-HHMMSS>/close.md`", "close: the post file by name"),
+    ("close", "`devproc post: <id> file=run/close-<YYYYMMDD-HHMMSS>/close.md`", "close: the post file by name"),
     ("guide", "each sha as the first 12 characters of what `git rev-parse <ref>` prints now", "the guide: short push ids"),
     ("guide", "`devproc post: <id> file=run/<path>`", "the guide: the post file by name"),
     # item 11: the ledger's next id and a rule's count come from scripts/mistakes.py, never by hand
@@ -277,6 +291,11 @@ MODE_MUST_NOT = [
     ("start", "Ask the mode and the mandate in ONE choice prompt", "start always asks the Mandate"),
     # item 56: the old end of an unattended run without merge
     ("rule", "Without `--merge`, the owner reviews the pull request", "the rule leaves the merge to the owner again"),
+    # items 36 + 42: the agent setting the Status line after the read-back, and the owner-only close
+    ("close", "set the Status line only after the post ran and its read-back showed the text",
+     "close: the agent marks the task closed again"),
+    ("decision", "mark the task closed once the read-back shows the text", "decision: the agent marks closed again"),
+    ("close", "disable-model-invocation: true", "close: owner-only again"),
     # item 58: the refusal's old order (verify named before the order was clear)
     ("refusal", "Stage the task's changes with explicit paths, run verify", "the refusal's old order"),
 ]
@@ -395,6 +414,9 @@ def main(argv):
     mplants.append(("the rule leaves the merge to the owner again", "rule", re.sub(
         r'Without `--merge`, ask "Approve merge \(Recommended\)".*?the owner reviews the pull request and merges locally\.',
         "Without `--merge`, the owner reviews the pull request and merges locally.", texts["rule"], count=1)))
+    # items 36 + 42: the old close texts put back (the agent marking closed, the owner-only close)
+    for key, bad, why in [m for m in MODE_MUST_NOT if m[0] in ("close", "decision") and "again" in m[2]]:
+        mplants.append(("%s put back" % why, key, texts[key].replace("\n", "\n%s\n" % bad, 1)))
     # item 58: the refusal's old order put back
     mplants.append(("the refusal's old order put back", "refusal", re.sub(
         r"The order: first stage the task's changes with explicit paths, .*?then commit",

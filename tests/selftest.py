@@ -1110,6 +1110,85 @@ def privacy_cases(tmp, remote, me):
              "one task at a time")):
         cases.append(("hook: current: " + label, ev, want, must))
 
+    # item 36 (D-01): plain reads of CURRENT pass; once the close click wrote the CLOSED record, only the record frees
+    # CURRENT (a project with no record yet reads the Status line); the record is protected like the switch files
+    def recorded(status, record):
+        d = task_repo("t1\n", status)
+        if record is not None:
+            write(os.path.join(d, ".claude", "devproc", "CLOSED"), record)
+        return d
+    closed_line = "closed 2026-12-16T10:00:00+07:00 at abc"
+    cr_in = recorded(closed_line, json.dumps({"t1": {"at": "x", "head": "y"}}))
+    cr_edit = recorded(closed_line, json.dumps({"t0": {"at": "x", "head": "y"}}))
+    cr_bad = recorded(closed_line, "not json")
+    cr_reopened = recorded("open", json.dumps({"t1": {"at": "x", "head": "y"}}))
+    cr_link = recorded(closed_line, None)
+    write(os.path.join(cr_link, "outside.json"), json.dumps({"t1": {"at": "x", "head": "y"}}))
+    os.symlink(os.path.join(cr_link, "outside.json"), os.path.join(cr_link, ".claude", "devproc", "CLOSED"))
+    for label, ev, want, must in (
+            # S-2 (D-05): sed is no reader: `sed -n "$p"` with p='w …' empties the file (review round 2)
+            ("sed -n 1p: deny (S-2, D-05)", bash("sed -n 1p .claude/devproc/CURRENT", cu_open), D, "one task at a time"),
+            ("S-2: sed -n \"$p\" with a w script in p: deny", bash(
+                "p='w .claude/devproc/CURRENT'; sed -n \"$p\" .claude/devproc/CURRENT", cu_open), D, "one task at a time"),
+            ("S-2: sed -n \"$p\" alone: deny", bash("sed -n \"$p\" .claude/devproc/CURRENT", cu_open), D,
+             "one task at a time"),
+            ("head -1 CURRENT passes", bash("head -1 .claude/devproc/CURRENT", cu_open), N, None),
+            ("$(< CURRENT) running a command: deny", bash(
+                "T=$(< .claude/devproc/CURRENT truncate -s0 .claude/devproc/CURRENT)", cu_open), D, "one task at a time"),
+            ("sed -i: deny", bash("sed -i s/t1/t2/ .claude/devproc/CURRENT", cu_open), D, "one task at a time"),
+            ("sed -i 1p (a print script, in place): deny", bash("sed -i 1p .claude/devproc/CURRENT", cu_open), D,
+             "one task at a time"),
+            ("sed -i.bak: deny", bash("sed -i.bak s/t1/t2/ .claude/devproc/CURRENT", cu_open), D, "one task at a time"),
+            ("sed --in-place: deny", bash("sed --in-place s/t1/t2/ .claude/devproc/CURRENT", cu_open), D,
+             "one task at a time"),
+            ("sed -n with a w script: deny", bash("sed -n 'w /var/tmp/x' .claude/devproc/CURRENT", cu_open), D,
+             "one task at a time"),
+            ("sed -e 1p -e s///: deny", bash("sed -e 1p -e s/t1/t2/ .claude/devproc/CURRENT", cu_open), D,
+             "one task at a time"),
+            ("sed -f a script file: deny", bash("sed -f edit.sed .claude/devproc/CURRENT", cu_open), D,
+             "one task at a time"),
+            # S-1 (D-02): awk is no reader: gawk's @include "inplace" and @load write from a program that looks like one
+            ("awk 'NR==1': deny (S-1, D-02)", bash("awk 'NR==1' .claude/devproc/CURRENT", cu_open), D,
+             "one task at a time"),
+            ("S-1: gawk @include \"inplace\": deny", bash(
+                "gawk '@include \"inplace\"; {print \"t2\"}' .claude/devproc/CURRENT", cu_open), D, "one task at a time"),
+            ("S-1: awk @include \"inplace\": deny", bash(
+                "awk '@include \"inplace\"; {print \"t2\"}' .claude/devproc/CURRENT", cu_open), D, "one task at a time"),
+            ("S-1: gawk -vx=1 @include: deny", bash(
+                "gawk -vx=1 '@include \"inplace\";{print \"t2\"}' .claude/devproc/CURRENT", cu_open), D,
+             "one task at a time"),
+            ("S-1: gawk @load rwarray: deny", bash(
+                "gawk '@load \"rwarray\"; BEGIN{writea(\".claude/devproc/CURRENT\", a)}' .claude/devproc/CURRENT",
+                cu_open), D, "one task at a time"),
+            ("S-1: gawk @include a file: deny", bash("gawk '@include \"/var/tmp/evil\"' .claude/devproc/CURRENT",
+                                                      cu_open), D, "one task at a time"),
+            ("sed -n with an e script: deny", bash("sed -n '1e id' .claude/devproc/CURRENT", cu_open), D,
+             "one task at a time"),
+            ("awk print > file: deny", bash("awk '{print > \"x\"}' .claude/devproc/CURRENT", cu_open), D,
+             "one task at a time"),
+            ("awk system(): deny", bash("awk '{system(\"rm x\")}' .claude/devproc/CURRENT", cu_open), D,
+             "one task at a time"),
+            ("awk -f a program file: deny", bash("awk -f p.awk .claude/devproc/CURRENT", cu_open), D,
+             "one task at a time"),
+            ("gawk -i inplace: deny", bash("gawk -i inplace '{print}' .claude/devproc/CURRENT", cu_open), D,
+             "one task at a time"),
+            ("T=$(< CURRENT) passes", bash("T=$(< .claude/devproc/CURRENT); echo $T", cu_open), N, None),
+            ("record names the task: CURRENT written passes", bash("echo t2 > .claude/devproc/CURRENT", cr_in), N, None),
+            ("record without the task, Status closed by an edit: deny", bash("echo t2 > .claude/devproc/CURRENT",
+                                                                             cr_edit), D, "not by the owner's click"),
+            ("record names the task, Status set back to open (reopened): deny", bash(
+                "echo t2 > .claude/devproc/CURRENT", cr_reopened), D, "one task at a time"),
+            ("record not readable: deny", bash("echo t2 > .claude/devproc/CURRENT", cr_bad), D, "cannot be read"),
+            ("record is a link: deny", bash("echo t2 > .claude/devproc/CURRENT", cr_link), D, "cannot be read"),
+            ("no record yet, Status closed passes (older devproc)", bash("echo t2 > .claude/devproc/CURRENT",
+                                                                         cu_closed), N, None),
+            ("Write CLOSED: deny", wr(cu_open, ".claude/devproc/CLOSED"), D, "only the owner"),
+            ("echo into CLOSED: deny", bash("echo '{}' > .claude/devproc/CLOSED", cu_open), D, "only the owner"),
+            ("rm CLOSED: deny", bash("rm .claude/devproc/CLOSED", cr_in), D, "only the owner"),
+            ("cp into a glob for CLOSED: deny", bash("cp x.json .claude/devproc/CLOS?D", cu_open), D, "devproc ("),
+            ("cat CLOSED passes", bash("cat .claude/devproc/CLOSED", cr_in), N, None)):
+        cases.append(("hook: close record: " + label, ev, want, must))
+
     # review round 1 (S-1): the switch and pass files named through a substitution, a brace, a variable or a glob
     sp = auto_repo()
     for label, cmd, want in (
@@ -1431,10 +1510,11 @@ def privacy_cases(tmp, remote, me):
         with open(path, "rb") as f:
             return hashlib.sha256(f.read()).hexdigest()
 
-    def posted(item="32", picked="Post (devproc)", d=None):
+    def posted(item="32", picked="Post (devproc)", d=None, items=None):
         d = d or mandate_repo(mandate=None)
         write(os.path.join(d, "close.md"), "Closed at abc123.\n")
-        q = {"question": "Post the close note?\ndevproc post: %s sha256=%s" % (item, sha(os.path.join(d, "close.md"))),
+        lines = "\n".join("devproc post: %s sha256=%s" % (i, sha(os.path.join(d, "close.md"))) for i in (items or [item]))
+        q = {"question": "Post the close note?\n" + lines,
              "header": "Post", "options": [{"label": "Post (devproc)", "description": "x"},
                                             {"label": "Not yet", "description": "y"}]}
         ev = {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": d,
@@ -1493,6 +1573,27 @@ def privacy_cases(tmp, remote, me):
     qn = mandate_repo(mandate=None)
     write(os.path.join(qn, "close.md"), "Closed at abc123.\n")
     qp1, qp2, qp3, qp4, qp5, qw, qnl = posted(), posted(), posted(), posted(), posted(), posted(), posted()
+    # items 36 + 42 (D-01): one click, several posts; --done only for an item the click set Done; the close click
+    # closes the task at once and its own post pass stays for its posts; a pass written before 0.2.39 still works
+    qm = posted(items=["32", "33"], picked="Post and close (devproc)")
+
+    def pass_edit(d, **change):
+        with open(pdp(d, "POSTPASS")) as f:
+            p = json.load(f)
+        p.update(change)
+        write(pdp(d, "POSTPASS"), json.dumps(p))
+    qd, qd_no, qd_plain = posted(), posted(), posted()
+    for d_, done_ in ((qd, True), (qd_no, False), (qd_plain, True)):
+        pass_edit(d_, posts=[{"id": "32", "sha256": sha(os.path.join(d_, "close.md")), "done": done_}])
+    qcl = posted(picked="Post and close (devproc)")
+    qcl_gone = posted(picked="Post and close (devproc)")
+    write(pdp(qcl_gone, "CLOSED"), json.dumps({"2026-12-01-older": {"at": "x", "head": "y"}}))
+    qold = posted()
+    with open(pdp(qold, "POSTPASS")) as f:
+        old_ = json.load(f)
+    old_.update(id="32", sha256=old_["posts"][0]["sha256"])
+    del old_["posts"], old_["closes"]
+    write(pdp(qold, "POSTPASS"), json.dumps(old_))
     shutil.copyfile(os.path.join(qp4, "close.md"), os.path.join(qp4, "`id`"))  # same content, a name bash expands
     shutil.copyfile(os.path.join(qp5, "close.md"), os.path.join(qp5, "$(touch PWNED)"))
     for label, ev, want, must in (
@@ -1528,7 +1629,19 @@ def privacy_cases(tmp, remote, me):
             ("Write POSTPASS: deny", {"hook_event_name": "PreToolUse", "tool_name": "Write", "cwd": qn, "tool_input": {
                 "file_path": pdp(qn, "POSTPASS"), "content": "{}"}}, D, "only the owner"),
             ("echo into POSTPASS: deny", bash("echo '{}' > .claude/devproc/POSTPASS", qn), D, "only the owner"),
-            ("cat POSTPASS passes", bash("cat .claude/devproc/POSTPASS", qn), N, None)):
+            ("cat POSTPASS passes", bash("cat .claude/devproc/POSTPASS", qn), N, None),
+            ("42: two items, the first: allow", bash(post_cmd(qm), qm), "allow", "for item 32"),
+            ("42: two items, the second: allow", bash(post_cmd(qm, item="33"), qm), "allow", "for item 33"),
+            ("42: two items, the first again asks", bash(post_cmd(qm), qm), A, "publishes to the tracker"),
+            ("42: --done for an item set Done: allow", bash(post_cmd(qd, extra=" --done"), qd), "allow", "and Done"),
+            ("42: --done for an item not set Done asks", bash(post_cmd(qd_no, extra=" --done"), qd_no), A,
+             "publishes to the tracker"),
+            ("42: no --done for an item set Done asks", bash(post_cmd(qd_plain), qd_plain), A,
+             "publishes to the tracker"),
+            ("36: the close click's post after the close: allow", bash(post_cmd(qcl), qcl), "allow", "Post click"),
+            ("36: a closing pass whose task the record lacks asks", bash(post_cmd(qcl_gone), qcl_gone), A,
+             "publishes to the tracker"),
+            ("a pass written before 0.2.39 (one id): allow", bash(post_cmd(qold), qold), "allow", "Post click")):
         cases.append(("hook: post click: " + label, ev, want, must))
 
     # origin moved or given a second push URL after switch-on, a copied .claude in another repo

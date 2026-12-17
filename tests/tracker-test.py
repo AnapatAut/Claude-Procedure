@@ -58,8 +58,10 @@ def main(argv):
                     "sys.exit(int(sys.argv[1]) if sys.argv[1].isdigit() else 0)\n" % rec)
         py = sys.executable
         gp = {"kind": "github-project", "readCommand": [py, fake, "0", "show", "{id}"],
-              "postCommand": [py, fake, "0", "edit", "{id}", "--append-file", "{file}"]}
+              "postCommand": [py, fake, "0", "edit", "{id}", "--append-file", "{file}"],
+              "doneCommand": [py, fake, "0", "done", "{id}", "--note-file", "{file}"]}
         P = project(tmp, "gp", gp)
+        NODONE = project(tmp, "nodone", {k: v for k, v in gp.items() if k != "doneCommand"})
         NONE = project(tmp, "none", {"kind": "none"})
         UNSET = project(tmp, "unset")
         EMPTY = project(tmp, "empty", {"kind": ""})
@@ -83,6 +85,9 @@ def main(argv):
             "bad-shell": ({"kind": "jira", "readCommand": "gh-board show {id}"}, None, "list of non-empty strings"),
             "bad-noid": ({"kind": "jira", "readCommand": ["gh-board", "list"]}, None, "readCommand must use {id}"),
             "bad-nofile": ({"kind": "jira", "postCommand": ["x", "{id}"]}, None, "postCommand must use {file}"),
+            "bad-done-nofile": ({"kind": "jira", "doneCommand": ["x", "{id}"]}, None, "doneCommand must use {file}"),
+            "bad-done-shell": ({"kind": "jira", "doneCommand": "gh-board done {id}"}, None,
+                               "doneCommand must be a list of non-empty strings"),
             "bad-prog": ({"kind": "jira", "readCommand": ["{id}", "x"]}, None, "cannot be a placeholder"),
             "bad-extra": ({"kind": "jira", "readCommand": ["x", "{id}", "{file}"]}, None, "unknown placeholder(s) file"),
         }
@@ -196,6 +201,15 @@ def main(argv):
              "changed since the owner's go", []),
             ("post --sha256 not hex: could not run", P, ["post", "5", note, "--sha256", "XYZ"], 2, "64 lowercase hex", []),
             ("post --sha256 without a value: could not run", P, ["post", "5", note, "--sha256"], 2, "post takes", []),
+            # item 42 (D-01): --done runs doneCommand, the note and Done in one write; nothing else changes
+            ("post --done runs doneCommand", P, ["post", "5", note, "--done"], 0, "",
+             [["0", "done", "5", "--note-file", "<copy of note.md>"]]),
+            ("post --sha256 --done runs doneCommand", P, ["post", "5", note, "--sha256", note_sha, "--done"], 0, "",
+             [["0", "done", "5", "--note-file", "<copy of note.md>"]]),
+            ("post --done: no doneCommand, nothing run", NODONE, ["post", "5", note, "--done"], 3, "no doneCommand", []),
+            ("post --done: scan hit, nothing run", P, ["post", "5", leak, "--done"], 1, "not posted", []),
+            ("post --done of another file: nothing run", P, ["post", "5", note, "--sha256", "0" * 64, "--done"], 1,
+             "changed since the owner's go", []),
             ("verify: Ticket line ok", P, ["verify", t34], 0, "Ticket: item 3, item 4", None),
             ("verify: Ticket none", P, ["verify", tnone], 0, "Ticket: none", None),
             ("verify: raw ids refused", P, ["verify", traw], 1, "not in refFormat", None),
