@@ -1554,7 +1554,8 @@ STOP_NOTE = ("devproc (rule 10-modes.md, Stop hook): this turn in task %s (%s mo
              "session), ask that now with AskUserQuestion, the Recommended option first (skill /devproc:decision; "
              "for a step you run on the owner's go: \"Approve <step> (Recommended)\" / \"Not yet\"; for an action "
              "only the owner can do: \"Done, go on (Recommended)\" / \"Not yet\"). A command the owner types here "
-             "(a slash command such as `/reload-plugins`) is no choice prompt: name it in plain text, in backticks. "
+             "(a slash command such as `/reload-plugins`, or a shell command typed as `! <command>`) is no choice "
+             "prompt: name it in plain text, in backticks. "
              "If nothing waits on the owner, end the turn: this note comes once per turn.")
 # item 50 (D-01): a turn whose last text names a slash command in backticks tells the owner what to type next (plain
 # text, not a choice prompt, which would block the input box): no note, so the agent does not repeat the steps.
@@ -1562,11 +1563,16 @@ STOP_NOTE = ("devproc (rule 10-modes.md, Stop hook): this turn in task %s (%s mo
 OWNER_COMMAND_RX = re.compile(r"`/([A-Za-z][A-Za-z0-9_.:-]*)(?: [^`\n]*)?`")
 AGENT_SKILLS = frozenset("devproc:" + s for s in ("verify", "decision", "present", "baseline", "mistake", "usage",
                                                   "start"))
+# 0.2.40 (D-02 of task 2026-12-17-short-prompts): a shell command the owner types in the session, `! <command>` in
+# backticks, is the owner's next step too; a wait prompt would cover the input box
+OWNER_SHELL_RX = re.compile(r"`! [^`\s][^`\n]*`")
 
 
 def owner_command(text):
-    """True when the text names, in backticks, a slash command that is not a devproc skill the agent runs."""
-    return isinstance(text, str) and any(m.group(1) not in AGENT_SKILLS for m in OWNER_COMMAND_RX.finditer(text))
+    """True when the text names, in backticks, a slash command that is not a devproc skill the agent runs, or a shell
+    command the owner types here as `! <command>`."""
+    return isinstance(text, str) and any(m.group(1) not in AGENT_SKILLS for m in OWNER_COMMAND_RX.finditer(text)) or (
+        isinstance(text, str) and OWNER_SHELL_RX.search(text) is not None)
 
 
 def lines_from_end(f, limit, seen):

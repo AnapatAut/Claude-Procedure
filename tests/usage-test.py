@@ -209,6 +209,24 @@ MODE_MUST = [
     ("rule", "that is not a devproc skill the agent runs", "the rule: agent skills do not count"),
     ("decision", "a devproc skill the agent runs itself (verify, decision, present, baseline, mistake, usage, start) does not count", "decision: agent skills do not count"),
     ("guide", "in plain text at the end of the turn, in backticks, said once, never as a choice prompt", "the guide: an owner-only command"),
+    # 0.2.40 (D-01, D-02 of task 2026-12-17-short-prompts): a shell command the owner types here, `! <command>`
+    ("decision", "or a shell command the owner runs here as `! <command>`) is no choice prompt, also no \"Done, go on\" wait prompt",
+     "decision: a `!` command is owner-typed, no wait prompt"),
+    ("rule", "or a shell command as `! <command>`) is no prompt, not even a wait prompt", "the rule: a `!` command, no wait prompt"),
+    ("rule", "or a `! <command>` in backticks", "the rule: the Stop hook's `!` exception"),
+    ("stopnote", "or a shell command typed as `! <command>`", "the Stop hook: a `!` command is typed here"),
+    # 0.2.40 (item 61): a question fits one phone screen; item titles in the chat text (items 61, 25)
+    ("rule", "The whole question fits one phone screen", "the rule: one phone screen"),
+    ("decision", "The whole question text fits one phone screen", "decision: one phone screen"),
+    ("decision", "the question names the item by id (its title and status from `tracker.py read` go in the chat text",
+     "decision: the Post question names items by id"),
+    ("close", "and its id in the question's text", "close: ids in the question, titles in the chat text"),
+    ("guide", "Claude Code's built-in `/fewer-permission-prompts`", "the guide: fewer permission prompts"),
+    ("guide", "Keep the rules in `.claude/settings.local.json`", "the guide: rules in the local settings"),
+    ("guide", "Never allow an interpreter or a shell", "the guide: never an interpreter"),
+    # 0.2.40 (D-03): one plain command per shell call; a longer probe as a scratch script
+    ("rule30", "One plain command per shell call: a probe of several steps", "rule 30: one plain command per call"),
+    ("rule30", "goes in a scratch script run with one command", "rule 30: a probe as a scratch script"),
     # item 49: a release in one Push click; the close's post and "mark closed" in one question
     ("decision", "add `tag=v<X>` to the line, and `notes=run/<file>` after it", "decision: the release click"),
     ("decision", "`gh release create v<X> --verify-tag --notes-file <file>`", "decision: the release command"),

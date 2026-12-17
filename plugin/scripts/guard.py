@@ -51,7 +51,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.39"
+VERSION = "0.2.40"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -2977,6 +2977,10 @@ MADE_GATE = re.compile(r"recorded by the hook(?:; .*)?\)$|\(written by the agent
 # accounted for (append-only); only earlier lines, and at most AMENDS_SPAN of them in one range
 AMEND_LINE = re.compile(r"^- %s amends lines? (\d+)(?:-(\d+))?: .*\(written by the agent: devproc gate\)$" % ISO_TIME)
 AMENDS_SPAN = 50
+# item 52 (0.2.40): `devproc gate "amends D-03: ..."` names a ruling by its id, which a row inserted above never moves:
+# every earlier `### D-03` or `- D-03` head line is accounted for
+AMEND_RULING = re.compile(r"^- %s amends (D-\d+): .*\(written by the agent: devproc gate\)$" % ISO_TIME)
+RULING_ID = re.compile(r"^(?:###|-) (D-\d+)\b")
 GATES_NOTE = "One line per "  # the template's own description line under "## Gates"
 
 
@@ -2987,11 +2991,11 @@ def check_decisions(path):
     the hook, by `devproc gate` or by `devproc pause` (never by hand), and not be later than now. In 0.2.23's table,
     every Expected-changes row's date is such a date-time or "(no time recorded)", and not later than now; an older
     table is not checked. An earlier line named by a later Gates line `devproc gate "amends line N: ..."` wrote is
-    accounted for (the file is append-only). Returns the problems, one line each; raises OSError when the file
+    accounted for (the file is append-only), and so is an earlier ruling head named by `amends D-nn: ...` (item 52). Returns the problems, one line each; raises OSError when the file
     cannot be read."""
     with open(path, encoding="utf-8") as f:
         lines = f.read().splitlines()
-    amended, sec = set(), ""
+    amended, sec, by_id = set(), "", {}
     for k, line in enumerate(lines, 1):
         if line.startswith("## "):
             sec = line[3:].strip().lower()
@@ -3001,6 +3005,13 @@ def check_decisions(path):
             a, b = int(m.group(1)), int(m.group(2) or m.group(1))
             if a <= b < k and b - a < AMENDS_SPAN:  # an earlier line, never itself, a later one or a huge range
                 amended.update(range(a, b + 1))
+        r = AMEND_RULING.match(line) if sec.startswith("gates") else None
+        if r:
+            by_id[r.group(1)] = max(by_id.get(r.group(1), 0), k)  # the last amend of that id: heads above it count
+    for n, line in enumerate(lines, 1):
+        h = RULING_ID.match(line)
+        if h and n < by_id.get(h.group(1), 0):
+            amended.add(n)
     problems, section, row, date_col, strict, new_table = [], "", 0, -1, False, False
     now = datetime.datetime.now().astimezone()
 
@@ -3080,7 +3091,7 @@ def ruling_before_click(lines, amended, name):
     """A-040 (item 33, rule M-06): a ruling with a full date-time that quotes the owner's answer is written after
     that answer: when the hook recorded the click (a Gates line with the same label), at least one such line must be
     no later than the ruling's time. A ruling whose answer no hook line quotes (typed, auto-taken, older) is not
-    judged; one a later `devproc gate "amends line N: ..."` names is accounted for."""
+    judged; one a later `devproc gate "amends line N: ..."` or `"amends D-nn: ..."` names is accounted for."""
     clicks, section = [], ""
     for line in lines:
         if line.startswith("## "):
@@ -3116,8 +3127,8 @@ def ruling_before_click(lines, amended, name):
         times = [c for c, label in clicks if label == a.group(1)]
         if times and min(times) > t:
             problems.append("%s:%d: a ruling timed before the owner's click it quotes (%s; the hook recorded it at "
-                            "%s): write `devproc gate \"amends line %d: <the time of the answer>\"`"
-                            % (name, n, h.group(2), min(times).isoformat(), n))
+                            "%s): write `devproc gate \"amends %s: <the time of the answer>\"`"
+                            % (name, n, h.group(2), min(times).isoformat(), line.split()[1]))
     return problems
 
 

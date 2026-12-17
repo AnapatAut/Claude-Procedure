@@ -65,6 +65,14 @@ Off by default. The owner turns it on in `.claude/devproc/config.json`: `"feedba
 - Entry format: `F-nn [gap|friction|works] <title> - <date>`, then What / Why / Suggestion, with evidence ids (`A-nnn`, `D-nn`). No local paths, host names or user data.
 - `/devproc:feedback` (owner only) merges duplicates, sorts by tag, scans the block for private data and prints it. Nothing is sent anywhere: the owner decides whether to share it.
 
+## Fewer permission prompts
+
+devproc ships no permission rules of its own (item 25). Claude Code's built-in `/fewer-permission-prompts` (owner only) reads your recent sessions and adds allow rules for the read-only commands you run most.
+
+- Run it after a few sessions of real work: it needs that history, so in a new setup it finds almost nothing. Run it again now and then.
+- Keep the rules in `.claude/settings.local.json` (ignored by git), not `.claude/settings.json`: an untracked or changed file there makes the tree dirty for devproc's commit, verify and shipped checks.
+- Never allow an interpreter or a shell (`python3`, `bash`, `node`, `npx`) or a wide pattern such as `gh api *`: that allows any command. Most prompts in devproc work come from these, so expect a modest gain.
+
 ## After an install or upgrade
 
 - `/reload-plugins` in an open session loads the new guard, hooks, skills and agent.

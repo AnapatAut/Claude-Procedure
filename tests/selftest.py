@@ -1851,7 +1851,22 @@ def privacy_cli(tmp, pushed, untracked):
                                                  "Owner's answer: \"Go\".", ""),
                "ruling, click text in a question": ("- D-02 (2026-12-07T10:49:00+07:00): x. Owner's answer: \"Stop\".",
                                                      ""),
-               "ruling between two clicks": ("- D-02 (2026-12-07T10:51:00+07:00): x. Owner's answer: \"Go\".", "")}
+               "ruling between two clicks": ("- D-02 (2026-12-07T10:51:00+07:00): x. Owner's answer: \"Go\".", ""),
+               # item 52 (0.2.40): `amends D-nn` names the ruling by id, so a row inserted above it later still
+               # holds; another id, a shorter id or a line by hand does not count; the hint names the id
+               "ruling before, hint names its id": ("- D-02 (2026-12-07T10:49:00+07:00): x. Owner's answer: \"Go\".",
+                                                    "write `devproc gate \"amends D-02: <the time"),
+               "ruling before, amended by id": ("- D-02 (2026-12-07T10:49:00+07:00): x. Owner's answer: \"Go\".", ""),
+               "ruling before, amended by id, row inserted": ("### D-02 (2026-12-07T10:49:00+07:00): x\n- Options: a\n"
+                                                              "- Answer (quoted): \"Go\"", ""),
+               "ruling before, amend of another id": ("- D-02 (2026-12-07T10:49:00+07:00): x. Owner's answer: \"Go\".",
+                                                      early),
+               "ruling before, amend of a shorter id": ("- D-02 (2026-12-07T10:49:00+07:00): x. Owner's answer: "
+                                                        "\"Go\".", early),
+               "ruling before, amend by id by hand": ("- D-02 (2026-12-07T10:49:00+07:00): x. Owner's answer: \"Go\".",
+                                                      early)}
+    amend_ids = {"ruling before, amended by id": "D-02", "ruling before, amended by id, row inserted": "D-02",
+                 "ruling before, amend of another id": "D-03", "ruling before, amend of a shorter id": "D-0"}
     for k, (ruling, need) in rulings.items():
         text = (head % (good_row, pre)).replace("## Rulings\n\n", "## Rulings\n\n" + ruling + "\n", 1)
         if k.endswith("in a question"):  # a later click whose question quotes "Stop" (" as its label would be
@@ -1862,6 +1877,13 @@ def privacy_cli(tmp, pushed, untracked):
         if k.endswith("amended"):
             at = 1 + next(i for i, ln in enumerate(text.splitlines()) if ln.startswith("- D-02"))
             text += "- 2026-12-07T10:52:00+07:00 amends line %d: answered at 10:50%s" % (at, mk)
+        if k in amend_ids:
+            text += "- 2026-12-07T10:52:00+07:00 amends %s: answered at 10:50%s" % (amend_ids[k], mk)
+        if k.endswith("by hand"):  # no `devproc gate` marker
+            text += "- 2026-12-07T10:52:00+07:00 amends D-02: answered at 10:50\n"
+        if k.endswith("row inserted"):  # an Expected-changes row added later, above the ruling and the amend
+            text = text.replace("|---|---|---|---|---|\n", "|---|---|---|---|---|\n"
+                                "| a | b | c | owner | 2026-12-07T10:49:02+07:00 |\n", 1)
         write(os.path.join(tmp, "decisions", k.replace(" ", "-").replace(",", "") + ".md"), text)
         dcases.append(("decision times: %s" % k, ["--check-decisions", os.path.join(
             tmp, "decisions", k.replace(" ", "-").replace(",", "") + ".md")], (1 if need else 0, need), None))

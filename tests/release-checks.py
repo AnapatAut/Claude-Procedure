@@ -5,7 +5,7 @@
 
 Run it from the repo's root. Before the lanes: the history scan. Lane 1 runs the planted-defect
 runners one after another (each already uses all CPUs): guard, unattended, tracker, mistakes,
-launcher, installer. Lane 2 runs beside it the serial e2e, then the kill sweep (they mostly wait on the
+launcher, installer, release checks (item 60). Lane 2 runs beside it the serial e2e, then the kill sweep (they mostly wait on the
 Claude Code CLI). Owner's ruling: D-01 of task 2026-12-11-parallel-release-checks. Each runner
 checks that its planted defects' texts occur exactly once before it runs them.
 
@@ -20,7 +20,9 @@ that list before a release. A hit turns the run red and is listed in DIR/isolati
 with a component holding "devproc-" (the names the tests give their temp folders), one ending
 ".devproc-tmp", or one at or under the real ~/.config/devproc, ~/.claude/settings.json,
 ~/.claude/settings.local.json or ~/.claude/plugins. The installer mutants' own result cache
-(devproc-tests under the cache folder) is not a hit. `git status --porcelain` must be the same
+(devproc-tests under the cache folder) is not a hit, nor is a hardlinked twin of a file in the repo's own
+.git/objects (a local clone's object a git write freshened; listed in DIR/isolation-twins.txt; item 60, test
+tests/release-checks-test.py). `git status --porcelain` must be the same
 after the run as before.
 
 DIR gets each runner's full output (<name>.txt) and summary.txt: one line per check, "<name>
@@ -52,12 +54,42 @@ LANE1 = [
     ("mistakes-mutants", PY + ["tests/mistakes-mutants.py"]),  # item 11
     ("launcher-mutants", PY + ["tests/launcher-test.py", "--mutants"]),
     ("installer-mutants", PY + ["tests/installer-mutants.py"]),
+    ("release-checks-mutants", PY + ["tests/release-checks-test.py", "--mutants"]),  # item 60
 ]
 LANE2 = [
     ("e2e-serial", ["bash", "tests/installer-e2e.sh"]),
     ("killsweep", ["bash", "tests/installer-killsweep.sh"]),
 ]
 HIT = re.compile(r"(^|/)[^/]*devproc-[^/]*(/|$)|\.devproc-tmp$")
+
+
+def twins_of(git_dir):
+    """Item 60 (D-05 of task 2026-12-15-verify-stage-spacing): the (device, inode) of every file under the repo's own
+    `.git/objects`. A local clone made with hardlinks shares these files; a git write in the repo freshens their
+    time, so the sweep sees them under the clone's path although no test wrote there."""
+    keys = set()
+    for d, _, fs in os.walk(os.path.join(git_dir, "objects")):
+        for x in fs:
+            try:
+                s = os.lstat(os.path.join(d, x))
+            except OSError:
+                continue
+            keys.add((s.st_dev, s.st_ino))
+    return keys
+
+
+def split_twins(hits, git_dir):
+    """The hits that are no twin of the repo's own git object, and the twins (listed, never counted)."""
+    keys = twins_of(git_dir)
+    twins = []
+    for p in hits:
+        try:
+            s = os.lstat(p)
+        except OSError:
+            continue
+        if (s.st_dev, s.st_ino) in keys:
+            twins.append(p)
+    return [p for p in hits if p not in twins], twins
 RED_PATHS = (".config/devproc", ".claude/settings.json", ".claude/settings.local.json", ".claude/plugins")
 TOKEN = "DEVPROC_RC_TOKEN"
 USAGE = "usage: python3 -I tests/release-checks.py --out DIR [--only NAME,NAME]"
@@ -260,6 +292,9 @@ def main(argv):
     hits = [p for p in newer if not p.startswith(td + "/") and p != td
             and not (p + "/").startswith(os.path.join(cache, "devproc-tests") + "/")
             and (HIT.search(p) or any(p == r or p.startswith(r + "/") for r in red_paths))]
+    hits, twins = split_twins(hits, os.path.realpath(".git"))  # item 60
+    with open(os.path.join(out, "isolation-twins.txt"), "w") as f:
+        f.write("".join(p + "\n" for p in twins))
     with open(os.path.join(out, "isolation-all.txt"), "w") as f:
         f.write("".join(p + "\n" for p in newer))
     with open(os.path.join(out, "isolation-hits.txt"), "w") as f:

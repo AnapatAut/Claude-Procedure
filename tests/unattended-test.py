@@ -350,7 +350,18 @@ MUTANTS = [
      '"usage"))'),
     ("50: an agent skill in the text hides an owner command", "any(m.group(1) not in AGENT_SKILLS for m in",
      "OWNER_COMMAND_RX.search(text) is not None and all(m.group(1) not in AGENT_SKILLS for m in"),
-    ("50: the note does not name the plain-text rule", '"(a slash command such as `/reload-plugins`) is no choice prompt: name it in plain text, in backticks. "\n', ""),
+    ("50: the note does not name the plain-text rule", '"(a slash command such as `/reload-plugins`, or a shell command typed as `! <command>`) is no choice "\n'
+     '             "prompt: name it in plain text, in backticks. "\n', ""),
+    # 0.2.40 (D-02 of task 2026-12-17-short-prompts): a shell command the owner types here
+    ("0.2.40: a `! <command>` not read", "        isinstance(text, str) and OWNER_SHELL_RX.search(text) is not None)",
+     "        False)"),
+    ("0.2.40: a ! outside backticks read", 'OWNER_SHELL_RX = re.compile(r"`! [^`\\s][^`\\n]*`")',
+     'OWNER_SHELL_RX = re.compile(r"! [^`\\s][^`\\n]*")'),
+    ("0.2.40: a ! with no command read", 'OWNER_SHELL_RX = re.compile(r"`! [^`\\s][^`\\n]*`")',
+     'OWNER_SHELL_RX = re.compile(r"`![^`\\n]*`")'),
+    ("0.2.40: a last message that is not text read for !", "        isinstance(text, str) and OWNER_SHELL_RX.search(text) is not None)",
+     "        OWNER_SHELL_RX.search(str(text)) is not None)"),
+    ("0.2.40: the note does not name the ! command", "or a shell command typed as `! <command>`) is no choice", ") is no choice"),
     # item 40: the Stop hook
     ("stop: the choice prompt not checked", "    if not names or names[-1] == ASK_TOOL:", "    if not names:"),
     ("stop: a turn with no tool call noted", "    if not names or names[-1] == ASK_TOOL:",
@@ -676,6 +687,16 @@ def stop_cases(script, root, check):
         check("50 stop: agent skill /devproc:%s alone -> a note" % s, rc == 0 and noted(out), out)
     rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Ran `/devproc:verify`. Next: type `/devproc:close`."))
     check("50 stop: an agent skill and an owner command -> quiet", rc == 0 and out.strip() == "", out)
+    # 0.2.40 (D-02 of task 2026-12-17-short-prompts): a shell command the owner types here, `! <command>`
+    check("0.2.40 stop: the note names a `! <command>` as typed here", "`! <command>`" in n, n)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Next: type `! asctl off 1483`, then tell me."))
+    check("0.2.40 stop: a `! <command>` in backticks -> quiet", rc == 0 and out.strip() == "", out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Next: type ! asctl off 1483, then tell me."))
+    check("0.2.40 stop: a ! command outside backticks -> a note", rc == 0 and noted(out), out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="It checks `!` and `!=` in `a != b`."))
+    check("0.2.40 stop: a ! with no command after it -> a note", rc == 0 and noted(out), out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last=["`! asctl off 1483`"]))
+    check("0.2.40 stop: a `! <command>` in a last message that is not text -> a note", rc == 0 and noted(out), out)
     t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("result", "p2"), ("use", "AskUserQuestion"),
                                  ("result", "p2"), ("text",)])
     rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
