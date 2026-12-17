@@ -350,8 +350,8 @@ MUTANTS = [
      '"usage"))'),
     ("50: an agent skill in the text hides an owner command", "any(m.group(1) not in AGENT_SKILLS for m in",
      "OWNER_COMMAND_RX.search(text) is not None and all(m.group(1) not in AGENT_SKILLS for m in"),
-    ("50: the note does not name the plain-text rule", '"(a slash command such as `/reload-plugins`, or a shell command typed as `! <command>`) is no choice "\n'
-     '             "prompt: name it in plain text, in backticks. "\n', ""),
+    ("50: the note does not name the plain-text rule", "is no choice prompt: name it in plain text, in backticks. An action",
+     "is no choice prompt. An action"),
     # 0.2.40 (D-02 of task 2026-12-17-short-prompts): a shell command the owner types here
     ("0.2.40: a `! <command>` not read", "        isinstance(text, str) and OWNER_SHELL_RX.search(text) is not None)",
      "        False)"),
@@ -361,7 +361,27 @@ MUTANTS = [
      'OWNER_SHELL_RX = re.compile(r"`![^`\\n]*`")'),
     ("0.2.40: a last message that is not text read for !", "        isinstance(text, str) and OWNER_SHELL_RX.search(text) is not None)",
      "        OWNER_SHELL_RX.search(str(text)) is not None)"),
-    ("0.2.40: the note does not name the ! command", "or a shell command typed as `! <command>`) is no choice", ") is no choice"),
+    ("0.2.40: the note does not name the ! command", '"`! <command>`) is no choice prompt', '") is no choice prompt'),
+    # item 62 (0.2.41, F-62): the owner's steps under a `YOUR STEPS:` line, no "done?" wait prompt
+    ("62: a YOUR STEPS line not read", "        isinstance(text, str) and OWNER_STEPS_RX.search(text) is not None)",
+     "        False)"),
+    ("62: YOUR STEPS read in the middle of a line", 'OWNER_STEPS_RX = re.compile(r"^YOUR STEPS:", re.M)',
+     'OWNER_STEPS_RX = re.compile(r"YOUR STEPS:")'),
+    ("62: only the first line read for YOUR STEPS", 'OWNER_STEPS_RX = re.compile(r"^YOUR STEPS:", re.M)',
+     'OWNER_STEPS_RX = re.compile(r"^YOUR STEPS:")'),
+    ("62: YOUR STEPS read in any case", 'OWNER_STEPS_RX = re.compile(r"^YOUR STEPS:", re.M)',
+     'OWNER_STEPS_RX = re.compile(r"^YOUR STEPS:", re.M | re.I)'),
+    ("62: the note asks the wait prompt again", 'An action only the owner can "\n'
+     '             "do outside the session is no choice prompt either, never a \\"done?\\" wait: end the turn with a line "\n'
+     '             "`YOUR STEPS:` and the steps under it in plain text, numbered. "',
+     'For an action only the owner can do: \\"Done, go on (Recommended)\\" / \\"Not yet\\". "'),
+    # item 63 (0.2.41, F-61): the baseline commit in a .meta written as `head: <id>`
+    ("63: head: <id> not read", 'm = re.fullmatch(r"(?:head:[ \\t]*)?([0-9a-f]{40})", lines[1].strip())',
+     'm = re.fullmatch(r"([0-9a-f]{40})", lines[1].strip())'),
+    ("63: any word before the id read", 'm = re.fullmatch(r"(?:head:[ \\t]*)?([0-9a-f]{40})", lines[1].strip())',
+     'm = re.fullmatch(r"(?:\\w+:[ \\t]*)?([0-9a-f]{40})", lines[1].strip())'),
+    ("63: a short id read", 'm = re.fullmatch(r"(?:head:[ \\t]*)?([0-9a-f]{40})", lines[1].strip())',
+     'm = re.fullmatch(r"(?:head:[ \\t]*)?([0-9a-f]{12,40})", lines[1].strip())'),
     # item 40: the Stop hook
     ("stop: the choice prompt not checked", "    if not names or names[-1] == ASK_TOOL:", "    if not names:"),
     ("stop: a turn with no tool call noted", "    if not names or names[-1] == ASK_TOOL:",
@@ -667,7 +687,8 @@ def stop_cases(script, root, check):
     n = noted(out) or ""
     check("40 stop: tools called, no prompt -> a note to the agent", rc == 0 and "ends without a choice prompt" in n
           and "2026-12-04-item-9-x" in n and "step-gated mode" in n and "AskUserQuestion" in n, out)
-    check("50 stop: the note says an owner-typed command is plain text", "plain text" in n and "slash command" in n, out)
+    check("50 stop: the note says an owner-typed command is plain text", "name it in plain text, in backticks" in n
+          and "slash command" in n, out)
     # item 50 (D-01): a last text that names a slash command in backticks is the owner's next step: no note
     rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Next:\n1. Type `/reload-plugins`.\n2. Then `/devproc:close`."))
     check("50 stop: the last text names a slash command in backticks -> quiet", rc == 0 and out.strip() == "", out)
@@ -697,6 +718,18 @@ def stop_cases(script, root, check):
     check("0.2.40 stop: a ! with no command after it -> a note", rc == 0 and noted(out), out)
     rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last=["`! asctl off 1483`"]))
     check("0.2.40 stop: a `! <command>` in a last message that is not text -> a note", rc == 0 and noted(out), out)
+    # item 62 (0.2.41, F-62): an action only the owner can do outside the session: a `YOUR STEPS:` line, no wait
+    check("62 stop: the note names the YOUR STEPS line, no wait prompt", "`YOUR STEPS:`" in n
+          and "Done, go on" not in n, n)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Recorded D-02.\n\nYOUR STEPS:\n1. Open the dashboard."
+                                                                "\n2. Make the two test users.\nThen send me the results."))
+    check("62 stop: a YOUR STEPS line after other text -> quiet", rc == 0 and out.strip() == "", out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="YOUR STEPS:\n1. Merge the pull request on GitHub."))
+    check("62 stop: a YOUR STEPS line first -> quiet", rc == 0 and out.strip() == "", out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Do as in YOUR STEPS: above, then tell me."))
+    check("62 stop: YOUR STEPS in the middle of a line -> a note", rc == 0 and noted(out), out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Your steps:\n1. Merge the pull request."))
+    check("62 stop: the words in lower case -> a note", rc == 0 and noted(out), out)
     t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("result", "p2"), ("use", "AskUserQuestion"),
                                  ("result", "p2"), ("text",)])
     rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
@@ -1881,13 +1914,19 @@ def cases(script):
                 ("ds28", (main_,) + tag1 + (("clone", "-q", "--bare", ".", "inner.git"),), False,
                  "is not a plain file:///", "a file:///a@[b]<path> URL to a folder inside"),
                 ("ds29", (main_,) + tag1 + (("clone", "-q", "--bare", ".", "inner.git"),), False,
-                 "origin is a folder inside the project", "a file:////<path> URL (a leading //) to a folder inside")):
+                 "origin is a folder inside the project", "a file:////<path> URL (a leading //) to a folder inside"),
+                # item 63 (0.2.41, F-61): line 2 of the baseline .meta as `head: <id>`; other forms stay unread
+                ("ds30", (main_,) + tag1, True, None, "the baseline .meta says head: <id> (item 63)"),
+                ("ds31", (main_,) + tag1, False, "the task has no baseline", "the baseline .meta says commit: <id>"),
+                ("ds32", (main_,) + tag1, False, "the task has no baseline", "the baseline .meta says head: <12 chars>")):
             d = project(root, name)
             base_ = rev(d, "HEAD")
             os.makedirs(os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x", "run"), exist_ok=True)
             with open(os.path.join(d, ".claude", "devproc", "tasks", "2026-12-04-item-9-x", "run",
                                    "baseline-x.meta"), "w") as fh:
-                fh.write("2026-12-04T10:00:00+07:00\n%s\n0\ncommand: x\nexit: 0\n" % base_)
+                fh.write("2026-12-04T10:00:00+07:00\n%s\n0\ncommand: x\nexit: 0\n"
+                         % {"ds30": "head: " + base_, "ds31": "commit: " + base_,
+                            "ds32": "head: " + base_[:12]}.get(name, base_))
             if name != "ds14":
                 with open(os.path.join(d, ".claude", "devproc", "config.json"), "w") as fh:
                     json.dump({"tracker": {"kind": "github-project", "doneCommand": ["x", "{id}", "{file}"]}}, fh)

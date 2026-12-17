@@ -97,7 +97,7 @@ MODE_FILES = {"decision": "skills/decision/SKILL.md", "start": "skills/start/SKI
               "rule": "templates/rules/10-modes.md", "guide": "skills/usage/SKILL.md",
               "verify": "skills/verify/SKILL.md", "rule30": "templates/rules/30-work.md", "close": "skills/close/SKILL.md",
               "mistake": "skills/mistake/SKILL.md", "ledger": "scripts/mistakes.py", "stopnote": "scripts/unattended.py",
-              "refusal": "scripts/guard.py"}
+              "refusal": "scripts/guard.py", "baseline": "skills/baseline/SKILL.md"}
 # review round 1 of item 56: the Stop hook's text is checked in its STOP_NOTE block only, not anywhere in the file
 STOP_NOTE_RX = re.compile(r"^STOP_NOTE = \(.*?\)$", re.M | re.S)
 # item 58: the guard's unattended commit refusal, checked in its UNATTENDED_COMMIT block only
@@ -171,21 +171,19 @@ MODE_MUST = [
     ("rule30", "Change the project's files with the host's edit tools", "rule 30: edit tools"),
     ("rule30", "the presentation then shows its full diff", "rule 30: a bulk change shows its diff"),
     ("rule30", "Keep shell read commands plain", "rule 30: plain read commands"),
-    # item 40: a wait for an outside action is a choice prompt; the Stop hook notes a turn that ends without one
-    ("decision", 'the options "Done, go on (Recommended)"', "decision: the wait prompt"),
-    ("rule", "never a request in prose", "the rule: a wait is a prompt"),
+    # item 40: a turn ends with its choice prompts; the Stop hook notes a turn that ends without one (the wait prompt
+    # for an outside action, item 40's too, is gone since item 62)
+    ("rule", "The turn ends with the choice prompts for those decisions", "the rule: a turn ends with its prompts"),
     ("rule", "A Stop hook notes, once per turn", "the rule names the Stop hook"),
     # item 56 (D-00, D-01): a step the agent can run is an approval; after ship without merge, "Approve merge"
     ("decision", "is asked as an **approval** that names what will run", "decision: a step the agent runs is an approval"),
     ("decision", "never as a wait for the owner to do it", "decision: never a wait for an agent's step"),
     ("decision", '"Approve merge (Recommended)" / "I review first"', "decision: the approve-merge prompt"),
     ("decision", "never `git merge`", "decision: a fast-forward, never git merge"),
-    ("decision", "A **wait** for something only the owner can do", "decision: the wait only for owner-only actions"),
     ("rule", 'Without `--merge`, ask "Approve merge (Recommended)" / "I review first"', "the rule: approve merge after ship"),
     ("rule", "is asked as an approval that names it", "the rule: a step the agent runs is an approval"),
     ("guide", 'Without `--merge`, ask "Approve merge (Recommended)" / "I review first"', "the guide: approve merge after ship"),
     ("stopnote", "for a step you run on the owner's go", "the Stop hook: an approval for the agent's step"),
-    ("stopnote", "only the owner can do: \\\"Done, go on (Recommended)\\\"", "the Stop hook: the wait for owner-only actions"),
     # review round 1: never auto-taken, the one exception, the fast-forward's safety; D-02: expected approval
     ("decision", "always asked, never auto-taken in an unattended run", "decision: approve merge never auto-taken"),
     ("decision", "the \"Approve merge\" question after `devproc ship`", "decision: the unattended list names approve merge"),
@@ -210,11 +208,11 @@ MODE_MUST = [
     ("decision", "a devproc skill the agent runs itself (verify, decision, present, baseline, mistake, usage, start) does not count", "decision: agent skills do not count"),
     ("guide", "in plain text at the end of the turn, in backticks, said once, never as a choice prompt", "the guide: an owner-only command"),
     # 0.2.40 (D-01, D-02 of task 2026-12-17-short-prompts): a shell command the owner types here, `! <command>`
-    ("decision", "or a shell command the owner runs here as `! <command>`) is no choice prompt, also no \"Done, go on\" wait prompt",
+    ("decision", "or a shell command the owner runs here as `! <command>`) is no choice prompt, also no \"done?\" wait prompt",
      "decision: a `!` command is owner-typed, no wait prompt"),
     ("rule", "or a shell command as `! <command>`) is no prompt, not even a wait prompt", "the rule: a `!` command, no wait prompt"),
     ("rule", "or a `! <command>` in backticks", "the rule: the Stop hook's `!` exception"),
-    ("stopnote", "or a shell command typed as `! <command>`", "the Stop hook: a `!` command is typed here"),
+    ("stopnote", "`! <command>`) is no choice prompt: name it in plain text", "the Stop hook: a `!` command is typed here"),
     # 0.2.40 (item 61): a question fits one phone screen; item titles in the chat text (items 61, 25)
     ("rule", "The whole question fits one phone screen", "the rule: one phone screen"),
     ("decision", "The whole question text fits one phone screen", "decision: one phone screen"),
@@ -227,6 +225,22 @@ MODE_MUST = [
     # 0.2.40 (D-03): one plain command per shell call; a longer probe as a scratch script
     ("rule30", "One plain command per shell call: a probe of several steps", "rule 30: one plain command per call"),
     ("rule30", "goes in a scratch script run with one command", "rule 30: a probe as a scratch script"),
+    # item 62 (0.2.41, F-62): an action only the owner can do outside the session: no wait prompt, a YOUR STEPS line
+    ("decision", "An **action only the owner can do outside the session**", "decision: an owner-only action"),
+    ("decision", "is no choice prompt, never a \"done?\" wait prompt (since 0.2.41, item 62",
+     "decision: no wait prompt for an owner-only action"),
+    ("decision", "End the turn with a line `YOUR STEPS:` and the steps under it, numbered, in plain text in that same message",
+     "decision: the YOUR STEPS line"),
+    ("decision", "it stays quiet when the last text has a line starting `YOUR STEPS:`", "decision: the Stop hook's YOUR STEPS"),
+    ("rule", "gets no prompt, never a \"done?\" wait prompt, which covers the steps on a phone", "the rule: no wait prompt"),
+    ("rule", "end the turn with a line `YOUR STEPS:` and the steps under it, numbered", "the rule: the YOUR STEPS line"),
+    ("rule", "or a line starting `YOUR STEPS:`", "the rule: the Stop hook's YOUR STEPS exception"),
+    ("stopnote", "never a \\\"done?\\\" wait: end the turn with a line", "the Stop hook: no wait prompt"),
+    ("stopnote", "`YOUR STEPS:` and the steps under it in plain text, numbered", "the Stop hook: the YOUR STEPS line"),
+    # item 63 (0.2.41, F-61): the exact .meta format; line 2 is the task's start commit
+    ("baseline", "the full commit id as `git rev-parse HEAD` prints it, bare", "baseline: line 2 the bare commit id"),
+    ("baseline", "The close click reads line 2 of the task's first `.meta` as the task's start commit",
+     "baseline: the close click reads line 2"),
     # item 49: a release in one Push click; the close's post and "mark closed" in one question
     ("decision", "add `tag=v<X>` to the line, and `notes=run/<file>` after it", "decision: the release click"),
     ("decision", "`gh release create v<X> --verify-tag --notes-file <file>`", "decision: the release command"),
@@ -307,6 +321,10 @@ MODE_MUST_NOT = [
     ("decision", "The question text carries one line each", "decision puts the clean lines in the question"),
     ("mode", "put one line each in the question", "mode puts the clean lines in the question"),
     ("start", "Ask the mode and the mandate in ONE choice prompt", "start always asks the Mandate"),
+    # item 62 (0.2.41): the old wait prompt for an owner-only action
+    ("decision", 'the options "Done, go on (Recommended)"', "decision asks the wait prompt"),
+    ("rule", '("Done, go on" / "Not yet"), never a request in prose', "the rule asks the wait prompt"),
+    ("stopnote", "Done, go on", "the Stop hook asks the wait prompt"),
     # item 56: the old end of an unattended run without merge
     ("rule", "Without `--merge`, the owner reviews the pull request", "the rule leaves the merge to the owner again"),
     # items 36 + 42: the agent setting the Status line after the read-back, and the owner-only close

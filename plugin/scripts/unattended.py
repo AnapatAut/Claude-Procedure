@@ -1170,7 +1170,8 @@ def run_file_sha256(root, task, rel):
 
 
 def task_baseline(root, task):
-    """The commit of the task's first baseline (line 2 of the oldest run/baseline-*.meta), or None."""
+    """The commit of the task's first baseline (line 2 of the oldest run/baseline-*.meta: the bare id, or
+    `head: <id>`), or None."""
     rdir = os.path.join(os.path.dirname(task_file(root, task)), "run")
     try:
         metas = sorted((os.path.getmtime(os.path.join(rdir, n)), n) for n in os.listdir(rdir)
@@ -1188,8 +1189,10 @@ def task_baseline(root, task):
                 os.close(fd)
         except OSError:
             continue
-        if len(lines) > 1 and re.fullmatch(r"[0-9a-f]{40}", lines[1].strip()):
-            return lines[1].strip()
+        # item 63 (0.2.41, F-61): line 2 is the bare commit id, or `head: <id>` (an agent wrote that form in 0.2.40's own task)
+        m = re.fullmatch(r"(?:head:[ \t]*)?([0-9a-f]{40})", lines[1].strip()) if len(lines) > 1 else None
+        if m:
+            return m.group(1)
     return None
 
 
@@ -1552,10 +1555,11 @@ STOP_READ_LIMIT = 16 * 1024 * 1024  # the transcript is read backwards from its 
 STOP_NOTE = ("devproc (rule 10-modes.md, Stop hook): this turn in task %s (%s mode) ends without a choice prompt. "
              "If it waits on the owner (a ruling, a go for the next step, an action the owner does outside the "
              "session), ask that now with AskUserQuestion, the Recommended option first (skill /devproc:decision; "
-             "for a step you run on the owner's go: \"Approve <step> (Recommended)\" / \"Not yet\"; for an action "
-             "only the owner can do: \"Done, go on (Recommended)\" / \"Not yet\"). A command the owner types here "
-             "(a slash command such as `/reload-plugins`, or a shell command typed as `! <command>`) is no choice "
-             "prompt: name it in plain text, in backticks. "
+             "for a step you run on the owner's go: \"Approve <step> (Recommended)\" / \"Not yet\"). A command the "
+             "owner types here (a slash command such as `/reload-plugins`, or a shell command typed as "
+             "`! <command>`) is no choice prompt: name it in plain text, in backticks. An action only the owner can "
+             "do outside the session is no choice prompt either, never a \"done?\" wait: end the turn with a line "
+             "`YOUR STEPS:` and the steps under it in plain text, numbered. "
              "If nothing waits on the owner, end the turn: this note comes once per turn.")
 # item 50 (D-01): a turn whose last text names a slash command in backticks tells the owner what to type next (plain
 # text, not a choice prompt, which would block the input box): no note, so the agent does not repeat the steps.
@@ -1566,13 +1570,17 @@ AGENT_SKILLS = frozenset("devproc:" + s for s in ("verify", "decision", "present
 # 0.2.40 (D-02 of task 2026-12-17-short-prompts): a shell command the owner types in the session, `! <command>` in
 # backticks, is the owner's next step too; a wait prompt would cover the input box
 OWNER_SHELL_RX = re.compile(r"`! [^`\s][^`\n]*`")
+# item 62 (0.2.41, F-62): an action only the owner can do outside the session gets no "done?" wait prompt, which
+# covered the steps on a phone: the turn ends with a line `YOUR STEPS:` and the steps in plain text under it
+OWNER_STEPS_RX = re.compile(r"^YOUR STEPS:", re.M)
 
 
 def owner_command(text):
     """True when the text names, in backticks, a slash command that is not a devproc skill the agent runs, or a shell
-    command the owner types here as `! <command>`."""
+    command the owner types here as `! <command>`; or has a line starting `YOUR STEPS:` (the owner's steps)."""
     return isinstance(text, str) and any(m.group(1) not in AGENT_SKILLS for m in OWNER_COMMAND_RX.finditer(text)) or (
-        isinstance(text, str) and OWNER_SHELL_RX.search(text) is not None)
+        isinstance(text, str) and OWNER_SHELL_RX.search(text) is not None) or (
+        isinstance(text, str) and OWNER_STEPS_RX.search(text) is not None)
 
 
 def lines_from_end(f, limit, seen):

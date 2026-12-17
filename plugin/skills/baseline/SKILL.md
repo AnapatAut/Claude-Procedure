@@ -11,7 +11,7 @@ Task folder: `.claude/devproc/tasks/<name in .claude/devproc/CURRENT>/`; evidenc
 **capture** (before any edit of the code it covers):
 0. When the capture is its own step, ask the proceed gate first (skill `/devproc:decision`): what will run, and where the output goes.
 1. Refuse if `run/baseline-<label>.out` already exists. A baseline is never replaced; use a new label.
-2. Run the command once with `set -euo pipefail`. Save stdout+stderr to `run/baseline-<label>.out`, and a header file `run/baseline-<label>.meta` with: date-time with offset, `git rev-parse HEAD`, `git status --porcelain | wc -l`, the exact command, the exit code.
+2. Run the command once with `set -euo pipefail`. Save stdout+stderr to `run/baseline-<label>.out`, and a header file `run/baseline-<label>.meta`, one item per line in this order: the date-time with offset (`date -Iseconds`), the full commit id as `git rev-parse HEAD` prints it, bare, `git status --porcelain | wc -l`, `command: <the exact command>`, `exit: <the exit code>`. The close click reads line 2 of the task's first `.meta` as the task's start commit (a bare id, or `head: <id>`); with anything else there it sets no item Done (item 63).
 3. If the output has volatile parts (timestamps, ids, ordering of unordered sets), say so and propose a mask. To measure noise, run the command once more into a scratch file and diff it against the baseline.
 
 **compare** (after the edit):
