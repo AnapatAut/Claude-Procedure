@@ -245,6 +245,14 @@ MODE_MUST = [
     ("decision", "one line `STILL WAITING: <what>, your steps from <time>, unchanged`", "decision: the STILL WAITING line"),
     ("decision", "or a line starting `STILL WAITING:`", "decision: the Stop hook's STILL WAITING"),
     ("stopnote", "do not repeat them: end with one line `STILL WAITING:", "the Stop hook: the STILL WAITING line"),
+    # item 68 (0.2.45, D-01): the owner's per-project switch for the end-with-a-prompt rule
+    ("rule", "with `\"endWithPrompt\": false` in `.claude/devproc/config.json`", "the rule: the endWithPrompt switch"),
+    ("rule", "Rulings, gates and the Mode, Mandate, Push, Post and close clicks are still choice prompts",
+     "the rule: rulings and clicks stay prompts when off"),
+    ("rule", "Change the key only on the owner's word", "the rule: the key changed only on the owner's word"),
+    ("decision", "With `\"endWithPrompt\": false` in `config.json`", "decision: the endWithPrompt switch"),
+    ("guide", "**Setting `endWithPrompt`**", "the guide: the endWithPrompt setting"),
+    ("guide", "The agent changes it only on the owner's word", "the guide: changed only on the owner's word"),
     # item 63 (0.2.41, F-61): the exact .meta format; line 2 is the task's start commit
     ("baseline", "the full commit id as `git rev-parse HEAD` prints it, bare", "baseline: line 2 the bare commit id"),
     ("baseline", "The close click reads line 2 of the task's first `.meta` as the task's start commit",

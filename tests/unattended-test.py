@@ -384,6 +384,13 @@ MUTANTS = [
      'STILL_WAITING_RX = re.compile(r"STILL WAITING:")'),
     ("67: STILL WAITING read in any case", 'STILL_WAITING_RX = re.compile(r"^STILL WAITING:", re.M)',
      'STILL_WAITING_RX = re.compile(r"^STILL WAITING:", re.M | re.I)'),
+    # item 68 (0.2.45, D-01): config.json "endWithPrompt": false turns the end-with-a-prompt note off
+    ("68: the switch not read", "    if not end_with_prompt(root):", "    if False:"),
+    ("68: any false value turns it off", 'cfg.get("endWithPrompt") is False)', 'not cfg.get("endWithPrompt", True))'),
+    ("68: the string false turns it off", 'cfg.get("endWithPrompt") is False)',
+     'cfg.get("endWithPrompt") in (False, "false"))'),
+    ("68: an unreadable config turns it off", "    except (OSError, ValueError):\n        return True\n",
+     "    except (OSError, ValueError):\n        return False\n"),
     ("67: the note repeats the steps", 'do not repeat them: end with one line `STILL WAITING: <what>, "\n'
      '             "your steps from <time>, unchanged`. "',
      'repeat them. "'),
@@ -756,6 +763,20 @@ def stop_cases(script, root, check):
     check("67 stop: the words in lower case -> a note", rc == 0 and noted(out), out)
     rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last=["STILL WAITING: your steps from 14:05, unchanged"]))
     check("67 stop: STILL WAITING in a last message that is not text -> a note", rc == 0 and noted(out), out)
+    # item 68 (0.2.45, D-01): the owner's per-project switch, config.json "endWithPrompt"; only JSON false turns it off
+    cfg_path = os.path.join(d, ".claude", "devproc", "config.json")
+    for body, quiet, name in (('{"endWithPrompt": false}\n', True, "false -> quiet"),
+                              ('{"endWithPrompt": true}\n', False, "true -> a note"),
+                              ('{"endWithPrompt": "false"}\n', False, "the string \"false\" -> a note"),
+                              ('{"endWithPrompt": 0}\n', False, "0 -> a note"),
+                              ('{"endWithPrompt": null}\n', False, "null -> a note"),
+                              ('{"endWithPrompt": false\n', False, "a config that is not JSON -> a note")):
+        with open(cfg_path, "w") as fh:
+            fh.write(body)
+        rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
+        check("68 stop: endWithPrompt " + name, rc == 0 and (out.strip() == "" if quiet else noted(out) is not None), out)
+    with open(cfg_path, "w") as fh:
+        fh.write("{}\n")
     t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("result", "p2"), ("use", "AskUserQuestion"),
                                  ("result", "p2"), ("text",)])
     rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))

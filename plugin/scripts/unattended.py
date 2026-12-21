@@ -1196,6 +1196,17 @@ def task_baseline(root, task):
     return None
 
 
+def end_with_prompt(root):
+    """item 68 (0.2.45, D-01): False only when config.json sets "endWithPrompt" to the JSON value false (the owner's
+    switch, per project); a missing key, true, any other value or an unreadable file keeps the rule on."""
+    try:
+        with open(os.path.join(root, ".claude", "devproc", "config.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(cfg, dict) and cfg.get("endWithPrompt") is False)
+
+
 def done_command_set(root):
     """True when config.json's tracker block has a doneCommand list (tracker.py checks its words)."""
     try:
@@ -1677,6 +1688,8 @@ def stop_check(raw):
                                                  "devproc (Stop hook): " + lost_text(task, *lost)}}))
         return 0
     if ev.get("background_tasks"):
+        return 0
+    if not end_with_prompt(root):  # item 68: the owner turned the end-with-a-prompt rule off for this project
         return 0
     if owner_command(ev.get("last_assistant_message")):
         return 0
