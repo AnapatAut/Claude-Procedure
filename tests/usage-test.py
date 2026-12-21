@@ -237,6 +237,14 @@ MODE_MUST = [
     ("rule", "or a line starting `YOUR STEPS:`", "the rule: the Stop hook's YOUR STEPS exception"),
     ("stopnote", "never a \\\"done?\\\" wait: end the turn with a line", "the Stop hook: no wait prompt"),
     ("stopnote", "`YOUR STEPS:` and the steps under it in plain text, numbered", "the Stop hook: the YOUR STEPS line"),
+    # item 67 (0.2.44, F-66): the same steps still waiting: one STILL WAITING line, not the block again
+    ("rule", "Repeat the steps only when they changed", "the rule: steps said once"),
+    ("rule", "one line `STILL WAITING: <what>, your steps from <time>, unchanged`", "the rule: the STILL WAITING line"),
+    ("rule", "or a line starting `STILL WAITING:`", "the rule: the Stop hook's STILL WAITING exception"),
+    ("decision", "Repeat the steps only when they changed", "decision: steps said once"),
+    ("decision", "one line `STILL WAITING: <what>, your steps from <time>, unchanged`", "decision: the STILL WAITING line"),
+    ("decision", "or a line starting `STILL WAITING:`", "decision: the Stop hook's STILL WAITING"),
+    ("stopnote", "do not repeat them: end with one line `STILL WAITING:", "the Stop hook: the STILL WAITING line"),
     # item 63 (0.2.41, F-61): the exact .meta format; line 2 is the task's start commit
     ("baseline", "the full commit id as `git rev-parse HEAD` prints it, bare", "baseline: line 2 the bare commit id"),
     ("baseline", "The close click reads line 2 of the task's first `.meta` as the task's start commit",

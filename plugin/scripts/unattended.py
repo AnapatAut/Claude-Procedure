@@ -1559,7 +1559,9 @@ STOP_NOTE = ("devproc (rule 10-modes.md, Stop hook): this turn in task %s (%s mo
              "owner types here (a slash command such as `/reload-plugins`, or a shell command typed as "
              "`! <command>`) is no choice prompt: name it in plain text, in backticks. An action only the owner can "
              "do outside the session is no choice prompt either, never a \"done?\" wait: end the turn with a line "
-             "`YOUR STEPS:` and the steps under it in plain text, numbered. "
+             "`YOUR STEPS:` and the steps under it in plain text, numbered. While the same steps still wait (a "
+             "turn a background task started), do not repeat them: end with one line `STILL WAITING: <what>, "
+             "your steps from <time>, unchanged`. "
              "If nothing waits on the owner, end the turn: this note comes once per turn.")
 # item 50 (D-01): a turn whose last text names a slash command in backticks tells the owner what to type next (plain
 # text, not a choice prompt, which would block the input box): no note, so the agent does not repeat the steps.
@@ -1573,14 +1575,19 @@ OWNER_SHELL_RX = re.compile(r"`! [^`\s][^`\n]*`")
 # item 62 (0.2.41, F-62): an action only the owner can do outside the session gets no "done?" wait prompt, which
 # covered the steps on a phone: the turn ends with a line `YOUR STEPS:` and the steps in plain text under it
 OWNER_STEPS_RX = re.compile(r"^YOUR STEPS:", re.M)
+# item 67 (0.2.44, F-66): a later turn while the same steps still wait (one a background task started) points back
+# with one line instead of repeating the block, which the owner saw three times in a row
+STILL_WAITING_RX = re.compile(r"^STILL WAITING:", re.M)
 
 
 def owner_command(text):
     """True when the text names, in backticks, a slash command that is not a devproc skill the agent runs, or a shell
-    command the owner types here as `! <command>`; or has a line starting `YOUR STEPS:` (the owner's steps)."""
+    command the owner types here as `! <command>`; or has a line starting `YOUR STEPS:` (the owner's steps) or
+    `STILL WAITING:` (the same steps, still waiting)."""
     return isinstance(text, str) and any(m.group(1) not in AGENT_SKILLS for m in OWNER_COMMAND_RX.finditer(text)) or (
         isinstance(text, str) and OWNER_SHELL_RX.search(text) is not None) or (
-        isinstance(text, str) and OWNER_STEPS_RX.search(text) is not None)
+        isinstance(text, str) and OWNER_STEPS_RX.search(text) is not None) or (
+        isinstance(text, str) and STILL_WAITING_RX.search(text) is not None)
 
 
 def lines_from_end(f, limit, seen):

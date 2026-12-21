@@ -375,8 +375,18 @@ MUTANTS = [
      'OWNER_STEPS_RX = re.compile(r"^YOUR STEPS:", re.M | re.I)'),
     ("62: the note asks the wait prompt again", 'An action only the owner can "\n'
      '             "do outside the session is no choice prompt either, never a \\"done?\\" wait: end the turn with a line "\n'
-     '             "`YOUR STEPS:` and the steps under it in plain text, numbered. "',
-     'For an action only the owner can do: \\"Done, go on (Recommended)\\" / \\"Not yet\\". "'),
+     '             "`YOUR STEPS:` and the steps under it in plain text, numbered. ',
+     'For an action only the owner can do: \\"Done, go on (Recommended)\\" / \\"Not yet\\". '),
+    # item 67 (0.2.44, F-66): a later turn while the same steps wait points back with one STILL WAITING line
+    ("67: a STILL WAITING line not read", "        isinstance(text, str) and STILL_WAITING_RX.search(text) is not None)",
+     "        False)"),
+    ("67: STILL WAITING read in the middle of a line", 'STILL_WAITING_RX = re.compile(r"^STILL WAITING:", re.M)',
+     'STILL_WAITING_RX = re.compile(r"STILL WAITING:")'),
+    ("67: STILL WAITING read in any case", 'STILL_WAITING_RX = re.compile(r"^STILL WAITING:", re.M)',
+     'STILL_WAITING_RX = re.compile(r"^STILL WAITING:", re.M | re.I)'),
+    ("67: the note repeats the steps", 'do not repeat them: end with one line `STILL WAITING: <what>, "\n'
+     '             "your steps from <time>, unchanged`. "',
+     'repeat them. "'),
     # item 63 (0.2.41, F-61): the baseline commit in a .meta written as `head: <id>`
     ("63: head: <id> not read", 'm = re.fullmatch(r"(?:head:[ \\t]*)?([0-9a-f]{40})", lines[1].strip())',
      'm = re.fullmatch(r"([0-9a-f]{40})", lines[1].strip())'),
@@ -732,6 +742,20 @@ def stop_cases(script, root, check):
     check("62 stop: YOUR STEPS in the middle of a line -> a note", rc == 0 and noted(out), out)
     rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Your steps:\n1. Merge the pull request."))
     check("62 stop: the words in lower case -> a note", rc == 0 and noted(out), out)
+    # item 67 (0.2.44, F-66): a later turn while the same steps wait ends with one STILL WAITING line, not the steps
+    check("67 stop: the note names the STILL WAITING line", "`STILL WAITING: <what>, your steps from <time>, "
+          "unchanged`" in n and "do not repeat them" in n, n)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Fixed two records from the review.\n\nSTILL WAITING:"
+                                                                " the colleague's answers, your steps from 14:05, unchanged"))
+    check("67 stop: a STILL WAITING line after other text -> quiet", rc == 0 and out.strip() == "", out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="STILL WAITING: your steps from 14:05, unchanged"))
+    check("67 stop: a STILL WAITING line first -> quiet", rc == 0 and out.strip() == "", out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="The review is STILL WAITING: on two answers."))
+    check("67 stop: STILL WAITING in the middle of a line -> a note", rc == 0 and noted(out), out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last="Still waiting: your steps from 14:05."))
+    check("67 stop: the words in lower case -> a note", rc == 0 and noted(out), out)
+    rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t, last=["STILL WAITING: your steps from 14:05, unchanged"]))
+    check("67 stop: STILL WAITING in a last message that is not text -> a note", rc == 0 and noted(out), out)
     t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("result", "p2"), ("use", "AskUserQuestion"),
                                  ("result", "p2"), ("text",)])
     rc, out = run(script, ["--stop-hook"], d, stop_ev(d, t))
