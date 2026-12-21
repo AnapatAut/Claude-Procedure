@@ -197,7 +197,7 @@ python3 -I tests/e2e-parallel.py                       # the e2e below as 53 ind
 tests/installer-e2e.sh                                 # the same checks in one serial run: sandbox CLAUDE_CONFIG_DIR + throwaway dirs (about 18 min; before a release; needs the v0.2.0 tag, or OLD_SRC)
 tests/installer-killsweep.sh                           # SIGKILL before every step of install, upgrade, uninstall: 190 checks
 python3 -I tests/installer-mutants.py --changed        # mutants on installer lines changed since the last tag, each runs only the e2e units of its check
-python3 -I tests/installer-mutants.py                  # all 125 mutants, one per CPU (about 12 min on 8 CPUs; before a release)
+python3 -I tests/installer-mutants.py                  # all 127 mutants, one per CPU (about 12 min on 8 CPUs; before a release)
 python3 -I tests/release-checks.py --out DIR           # before a release: every check marked "before a release" above, in two lanes side by side (the planted-defect runners one after another, which use all CPUs; beside them the serial e2e, then the kill sweep), after the history scan; 40 to 55 min on 8 CPUs in three full runs, instead of 61 one after another; the planted-defect lane sets the time, and it slows while the e2e lane shares the CPUs
 ```
 

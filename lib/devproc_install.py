@@ -1230,6 +1230,23 @@ def seed_upgrade_actions(plan, m, target, files, created):
             files[rel] = {"sha256": sha(dst), "origin": "seeded"}
 
 
+SNAPSHOT_NAME = re.compile(r"^[0-9]+(?:\.[0-9]+)*(?:-[0-9A-Za-z.]+)?$")
+
+
+def newest_snapshot(target, keep):
+    """The snapshot directory under DIST with the highest version name, other than those in keep (absolute paths);
+    None when there is none. Only a real directory named like a version counts: no link, no `.broken-` aside."""
+    base = os.path.join(target, DIST)
+    if not os.path.isdir(base) or os.path.islink(base):
+        return None
+    found = []
+    for n in os.listdir(base):
+        p = os.path.join(base, n)
+        if SNAPSHOT_NAME.match(n) and os.path.isdir(p) and not os.path.islink(p) and not any(same_path(p, k) for k in keep):
+            found.append((tuple(int(x) for x in re.findall(r"[0-9]+", n.split("-", 1)[0])), n, p))
+    return max(found)[2] if found else None
+
+
 def prune_snapshots(target, keep):
     """Remove everything under DIST except the snapshot directories in keep (absolute paths)."""
     base = os.path.join(target, DIST)
@@ -1484,6 +1501,10 @@ def converge_actions(plan, target, m, phash):
     keep = [dist]
     if new_version and not relocated and snapshot_ok(old_dist, m["pluginHash"], installed_marketplace(m)):
         keep.append(old_dist)  # sessions still running loaded it
+        # item 66 (0.2.43, F-65): and the newest snapshot before it, for a session that missed one reload
+        older = newest_snapshot(target, keep)
+        if older:
+            keep.append(older)
     m_new = dict(m, version=VERSION, pluginHash=phash, marketplaceJson=mk, marketplace=name, pluginId=pid,
                  dist=os.path.relpath(dist, target), projectPath=target, exclude=ex or None)
 
@@ -1496,7 +1517,9 @@ def converge_actions(plan, target, m, phash):
         if aside or moved_aside():
             plan.add("remove the snapshot moved aside", lambda: [remove_tree(p) for p in moved_aside()], warn=True)
         if new_version:  # same version: nothing to prune, a kept previous snapshot stays
-            plan.add("remove snapshots other than %s" % " and ".join(os.path.relpath(k, target) for k in keep),
+            names = [os.path.relpath(k, target) for k in keep]
+            plan.add("remove snapshots other than %s" % (
+                " and ".join(names) if len(names) < 3 else ", ".join(names[:-1]) + " and " + names[-1]),
                      lambda: prune_snapshots(target, keep), warn=True)
     return name, dist, m_new, tidy
 

@@ -337,11 +337,13 @@ fake_fail once plugin update
 check "upgrade stopped: exit 3" stops "$T/uprb.log" env PATH="$T/fakebin:$PATH" "$SRC/install.sh" --upgrade --apply "$P6"
 check "upgrade stopped: the manifest says the upgrade is pending" test "$(mf "$P6" pending)" = "upgrade to 9.9.10"
 check "upgrade stopped: status exit 4; the rule it updated counts as devproc's, not the project's" test "$(status_rc "$P6")" = 4 -a -n "$(grep '20-safety.md *as seeded' "$T/status.log")"
+mkdir -p "$P6/.claude/devproc/dist/0.0.1"  # a snapshot three versions back: the rerun's prune removes it
 PATH="$T/fakebin:$PATH" "$SRC/install.sh" --upgrade --apply "$P6" > "$T/uprb2.log" 2>&1 || { cat "$T/uprb2.log"; bad "upgrade rerun exit"; }
 check "upgrade rerun: healthy, loads 9.9.10" test "$(status_rc "$P6")" = 0 -a "$(loaded "$P6")" = "$P6/.claude/devproc/dist/9.9.10/plugin"
 check "upgrade rerun: the rule has the new template line" grep -q "new template line" "$P6/.claude/rules/devproc/20-safety.md"
 check "upgrade rerun: 9.9.9 kept as the previous snapshot" test -d "$P6/.claude/devproc/dist/9.9.9/plugin"
-check "upgrade rerun: the snapshot older than the previous one removed" test ! -e "$ip"
+check "upgrade rerun: the snapshot two versions back kept (item 66)" test -d "$ip"
+check "upgrade rerun: a snapshot three versions back removed" test ! -e "$P6/.claude/devproc/dist/0.0.1"
 echo "== upgrade killed before it updates a rule: the rule still counts as devproc's; a rerun updates it"
 cp "$SRC/plugin/templates/rules/20-safety.md" "$T/20-safety.saved"
 echo "- newest template line" >> "$SRC/plugin/templates/rules/20-safety.md"; setver 9.9.11
@@ -413,10 +415,17 @@ setver 9.9.21
 inst --upgrade --apply "$P12" > "$T/up12b.log" || { cat "$T/up12b.log"; bad "p12 second upgrade exit"; }
 check "p12: loads 9.9.21" test "$(loaded "$P12")" = "$P12/.claude/devproc/dist/9.9.21/plugin"
 check "p12: previous snapshot 9.9.20 kept" test -d "$P12/.claude/devproc/dist/9.9.20"
-check "p12: older snapshot 9.9.10 pruned" test ! -e "$D12"
+check "p12: snapshot 9.9.10, two versions back, kept for a session that missed a reload (item 66)" test -d "$D12"
+check "p12: the step names the three kept snapshots" grep -qF "remove snapshots other than .claude/devproc/dist/9.9.21, .claude/devproc/dist/9.9.20 and .claude/devproc/dist/9.9.10" "$T/up12b.log"
 inst --upgrade --apply "$P12" > "$T/up12c.log" || { cat "$T/up12c.log"; bad "p12 same-version re-upgrade exit"; }
 check "same-version re-upgrade: says unchanged" grep -q "plugin already at 9.9.21 with the same code" "$T/up12c.log"
 check "same-version re-upgrade: previous snapshot 9.9.20 still kept" test -d "$P12/.claude/devproc/dist/9.9.20"
+check "same-version re-upgrade: snapshot 9.9.10 still kept" test -d "$D12"
+setver 9.9.22
+inst --upgrade --apply "$P12" > "$T/up12d.log" || { cat "$T/up12d.log"; bad "p12 third upgrade exit"; }
+check "p12: loads 9.9.22" test "$(loaded "$P12")" = "$P12/.claude/devproc/dist/9.9.22/plugin"
+check "p12: 9.9.21 and 9.9.20 kept, three versions in all" test -d "$P12/.claude/devproc/dist/9.9.21" -a -d "$P12/.claude/devproc/dist/9.9.20"
+check "p12: snapshot 9.9.10, three versions back, pruned" test ! -e "$D12"
 echo "-- damaged snapshot"
 chmod u+w "$D13/plugin/scripts/guard.py" "$D13/plugin/scripts"; echo "# tampered" >> "$D13/plugin/scripts/guard.py"
 check "damaged: status exit 4" test "$(status_rc "$P13")" = 4
