@@ -303,6 +303,8 @@ MUTANTS = [
     ("end: merge not in the Range accepted", '    if o["merge"] and not range_names(rng, "merge"):', "    if False:"),
     ("end: release not in the Range accepted", '        if not range_names(rng, "release"):', "        if False:"),
     ("end: plugin version not checked", '                if v != o["release"]:', "                if False:"),
+    # item 65 (0.2.42): "Merge, no release" is two parts; the comma split read it as one negated part
+    ("65: the Range split only at ·", 'for part in re.split(r"[·,;]", rng))', 'for part in re.split(r"[·]", rng))'),
     ("end: any tagger address", '        if not mail or not TAGGER_OK.match(mail.group(1).lower()):', "        if False:"),
     # review of items 39 + 41
     ("end: a negated Range part names it", " and not NEGATION.search(part) for part", " for part"),
@@ -1181,7 +1183,10 @@ def cases(script):
                 ("e21", {"rng": "all units · merge · no tag/release"}, end_args, None, "does not name release"),
                 ("e22", {}, end_args + ["--base", "trunk"], None, "origin has no branch trunk"),
                 ("e23", {}, end_args + ["--draft"], None, "a draft pull request is not ready to merge"),
-                ("e24", {}, end_args, lambda d: os.rename(d + ".git", d + ".gone"), "could not read origin")):
+                ("e24", {}, end_args, lambda d: os.rename(d + ".git", d + ".gone"), "could not read origin"),
+                # item 65 (0.2.42): the short Mandate labels, written as the Range by the hook
+                ("e25", {"rng": "PR only, I review"}, end_args, None, "does not name merge"),
+                ("e26", {"rng": "Merge, no release"}, end_args, None, "does not name release")):
             d = end_project(name, **kw)
             if setup:
                 setup(d)
@@ -1190,6 +1195,10 @@ def cases(script):
                   and remote_ref(d, "refs/heads/item-9-x") is None and remote_ref(d, "refs/heads/main") != head(d),
                   out)
 
+        d = end_project("e27", rng="Merge + release")  # item 65: the short label names both
+        rc, out = run(script, end_args + ["--dry-run"], d, env=fenv)
+        check("65 ship: the Range \"Merge + release\" names merge and release", rc == 0
+              and "gh release create v1.2.3" in out and remote_ref(d, "refs/heads/item-9-x") is None, out)
         d = end_project("e15")  # the owner's checkout has main checked out: its main is not moved under it
         sha, old = head(d), git_out(d, "rev-parse", "main")
         sh("git", "worktree", "add", "-q", os.path.join(root, "e15-main"), "main", cwd=d)

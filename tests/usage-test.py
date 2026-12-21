@@ -241,6 +241,26 @@ MODE_MUST = [
     ("baseline", "the full commit id as `git rev-parse HEAD` prints it, bare", "baseline: line 2 the bare commit id"),
     ("baseline", "The close click reads line 2 of the task's first `.meta` as the task's start commit",
      "baseline: the close click reads line 2"),
+    # item 64 (0.2.42, F-63): probe claudes and temp work stay as evidence, the close cleans them up (D-01: moved)
+    ("rule30", "give each probe claude a known id (`--session-id <new uuid>`)", "rule 30: a probe's known id"),
+    ("rule30", "write one line per probe in the task's `run/probes.txt` when it starts", "rule 30: run/probes.txt"),
+    ("rule30", "Leftovers stay while the task runs, as evidence", "rule 30: leftovers kept while the task runs"),
+    ("close", "11. Leftovers (since 0.2.42, item 64)", "close: the leftovers step"),
+    ("close", "header `Clean up`, options `Clean up (Recommended)` and `Keep`", "close: the Clean up question"),
+    ("close", "into the task's `run/probes/` (the task folder stays on this machine), then delete the original",
+     "close: copy into run/probes/, then delete"),
+    ("close", "it is not running (no `~/.claude/sessions/*.json` names the id", "close: not running"),
+    ("close", "Nothing else: not a project folder or its `memory/` folder, nothing of another session",
+     "close: nothing else deleted"),
+    # item 65 (0.2.42, D-02): the Mandate labels name only what differs
+    ("decision", "The Mandate labels name only what differs from that default", "decision: short Mandate labels"),
+    ("decision", "`Merge + release`, `Merge, no release` and `PR only, I review`", "decision: the branch ends"),
+    ("decision", "on main (autonomous) `Release` or `No release`", "decision: the main ends"),
+    ("decision", "a release needs the merge: the tag goes on main", "decision: no release without merge"),
+    ("start", "on a task branch, `Merge + release`, `Merge, no release`, `PR only, I review`", "start: short Mandate labels"),
+    ("mode", "on a task branch, `Merge + release`, `Merge, no release`, `PR only, I review`", "mode: short Mandate labels"),
+    ("guide", "on a task branch `Merge + release`, `Merge, no release`, `PR only, I review`", "the guide: short Mandate labels"),
+    ("rule", "its labels name only what differs from that default", "the rule: short Mandate labels"),
     # item 49: a release in one Push click; the close's post and "mark closed" in one question
     ("decision", "add `tag=v<X>` to the line, and `notes=run/<file>` after it", "decision: the release click"),
     ("decision", "`gh release create v<X> --verify-tag --notes-file <file>`", "decision: the release command"),
@@ -325,6 +345,10 @@ MODE_MUST_NOT = [
     ("decision", 'the options "Done, go on (Recommended)"', "decision asks the wait prompt"),
     ("rule", '("Done, go on" / "Not yet"), never a request in prose', "the rule asks the wait prompt"),
     ("stopnote", "Done, go on", "the Stop hook asks the wait prompt"),
+    # item 65 (0.2.42): the long Mandate labels with the end at their tail
+    ("start", "`All units to close ask · retries 2 · no extra stops · merge · release`", "start: the long Mandate label"),
+    ("mode", "`All units to close ask · retries 2 · no extra stops` (with `· merge`", "mode: the long Mandate label"),
+    ("guide", "such as the whole task with `· merge · release`", "the guide: the long Mandate label"),
     # item 56: the old end of an unattended run without merge
     ("rule", "Without `--merge`, the owner reviews the pull request", "the rule leaves the merge to the owner again"),
     # items 36 + 42: the agent setting the Status line after the read-back, and the owner-only close
@@ -458,6 +482,9 @@ def main(argv):
         r"The order: first stage the task's changes with explicit paths, .*?then commit",
         "Stage the task's changes with explicit paths, run verify, fix what is red, then commit",
         texts["refusal"], count=1, flags=re.S)))
+    # item 65: the long Mandate labels put back
+    for key, bad, why in [m for m in MODE_MUST_NOT if m[2].endswith("the long Mandate label")]:
+        mplants.append(("%s put back" % why, key, texts[key].replace("\n", "\n%s\n" % bad, 1)))
     for name, key, text in mplants:
         changed = dict(texts, **{key: text})
         caught = text != texts[key] and check_mode(changed) != mproblems
