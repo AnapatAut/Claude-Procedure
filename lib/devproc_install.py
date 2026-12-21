@@ -1237,7 +1237,7 @@ def newest_snapshot(target, keep):
     """The snapshot directory under DIST with the highest version name, other than those in keep (absolute paths);
     None when there is none. Only a real directory named like a version counts: no link, no `.broken-` aside."""
     base = os.path.join(target, DIST)
-    if not os.path.isdir(base) or os.path.islink(base):
+    if os.path.islink(base) or not os.path.isdir(base):
         return None
     found = []
     for n in os.listdir(base):
