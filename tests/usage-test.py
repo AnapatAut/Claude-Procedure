@@ -245,6 +245,16 @@ MODE_MUST = [
     ("decision", "one line `STILL WAITING: <what>, your steps from <time>, unchanged`", "decision: the STILL WAITING line"),
     ("decision", "or a line starting `STILL WAITING:`", "decision: the Stop hook's STILL WAITING"),
     ("stopnote", "do not repeat them: end with one line `STILL WAITING:", "the Stop hook: the STILL WAITING line"),
+    # item 69 (0.2.46): the STILL WAITING line on any later turn, the owner's too; never a plain pointer sentence
+    ("rule", "any later turn while the same steps still wait (the owner's, or one a background task started)",
+     "the rule: STILL WAITING on any later turn"),
+    ("rule", "never with a plain sentence that points back (since 0.2.46)", "the rule: no plain pointer sentence"),
+    ("decision", "any later turn while the same steps still wait (the owner's, such as a question in between",
+     "decision: STILL WAITING on any later turn"),
+    ("decision", "never with a plain sentence that points back (since 0.2.46, item 69)",
+     "decision: no plain pointer sentence"),
+    ("stopnote", "later turn, the owner's or one a background task started; never a plain sentence that points back",
+     "the Stop hook: STILL WAITING on any later turn"),
     # item 68 (0.2.45, D-01): the owner's per-project switch for the end-with-a-prompt rule
     ("rule", "with `\"endWithPrompt\": false` in `.claude/devproc/config.json`", "the rule: the endWithPrompt switch"),
     ("rule", "Rulings, gates and the Mode, Mandate, Push, Post and close clicks are still choice prompts",

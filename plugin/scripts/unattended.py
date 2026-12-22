@@ -1570,8 +1570,9 @@ STOP_NOTE = ("devproc (rule 10-modes.md, Stop hook): this turn in task %s (%s mo
              "owner types here (a slash command such as `/reload-plugins`, or a shell command typed as "
              "`! <command>`) is no choice prompt: name it in plain text, in backticks. An action only the owner can "
              "do outside the session is no choice prompt either, never a \"done?\" wait: end the turn with a line "
-             "`YOUR STEPS:` and the steps under it in plain text, numbered. While the same steps still wait (a "
-             "turn a background task started), do not repeat them: end with one line `STILL WAITING: <what>, "
+             "`YOUR STEPS:` and the steps under it in plain text, numbered. While the same steps still wait (any "
+             "later turn, the owner's or one a background task started; never a plain sentence that points back), "
+             "do not repeat them: end with one line `STILL WAITING: <what>, "
              "your steps from <time>, unchanged`. "
              "If nothing waits on the owner, end the turn: this note comes once per turn.")
 # item 50 (D-01): a turn whose last text names a slash command in backticks tells the owner what to type next (plain
@@ -1587,7 +1588,8 @@ OWNER_SHELL_RX = re.compile(r"`! [^`\s][^`\n]*`")
 # covered the steps on a phone: the turn ends with a line `YOUR STEPS:` and the steps in plain text under it
 OWNER_STEPS_RX = re.compile(r"^YOUR STEPS:", re.M)
 # item 67 (0.2.44, F-66): a later turn while the same steps still wait (one a background task started) points back
-# with one line instead of repeating the block, which the owner saw three times in a row
+# with one line instead of repeating the block, which the owner saw three times in a row; item 69 (0.2.46): any later
+# turn, the owner's too (a plain pointer sentence drew the note and cost a turn)
 STILL_WAITING_RX = re.compile(r"^STILL WAITING:", re.M)
 
 
