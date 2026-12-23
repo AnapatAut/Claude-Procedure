@@ -1446,6 +1446,34 @@ def post_note(root, posts):
         return "devproc: no post pass recorded: git did not answer in time. A post asks as before."
 
 
+NO_ROOT_NOTE = {  # item 70: why a devproc answer was not recorded, said to the agent (never silence)
+    "none": "devproc: this answer was not recorded (no gate line, no switch, pass or close): the session's folder (%s) "
+            "is in no devproc project, and CLAUDE_PROJECT_DIR is unset, not an absolute path, or in none either. Run "
+            "`cd` back into the project in one plain command, then ask the question again.",
+    "git": "devproc: this answer was not recorded (no gate line, no switch, pass or close): git could not tell whether "
+           "the folder %s is in a devproc project (git is missing or did not answer in time). Fix that, then ask the "
+           "question again."}
+
+
+def hook_root(ev):
+    """item 70: (root, folder, why) for a hook event: the devproc root, the folder its git steps run in, and why there
+    is none. The event's cwd first (a folder in another devproc project, such as a linked worktree, keeps its own
+    root); when that is in none, as when the session's working folder left the project, CLAUDE_PROJECT_DIR (absolute
+    only), the session's project folder, which Claude Code sets for its hooks. why: None when found; "git" when git
+    could not tell (missing or slow; never a fall back then, so a folder in another project is never taken for this
+    one; the folder is the one git failed on); "none" when neither is in a devproc project."""
+    cwd = ev.get("cwd") or os.getcwd()
+    project = os.environ.get("CLAUDE_PROJECT_DIR")
+    for path in [cwd] + ([project] if project and os.path.isabs(project) else []):
+        try:
+            root = devproc_root(path)
+        except (OSError, subprocess.SubprocessError):
+            return None, path, "git"  # review round 2: the note names the folder git could not answer for
+        if root is not None:
+            return root, path, None
+    return None, cwd, "none"
+
+
 def label_mode(answer):
     """The mode a Mode answer picks: one of LABELS, also with " (Recommended)" after it; else None."""
     if not isinstance(answer, str):
@@ -1476,12 +1504,11 @@ def hook(raw):
               if isinstance(q, dict) and q.get("header") == CLOSE_HEADER]
     special = {HEADER: ("mode:",), MANDATE_HEADER: ("mandate:",), PUSH_HEADER: ("push:", "commit+push:"),
                POST_HEADER: ("post:",), CLOSE_HEADER: ("close:",)}
-    cwd = ev.get("cwd") or os.getcwd()
-    try:  # this runs on every choice prompt now: git missing or slow never breaks one
-        root = devproc_root(cwd)
-    except (OSError, subprocess.SubprocessError):
-        return 0
+    root, cwd, why = hook_root(ev)  # this runs on every choice prompt now: git missing or slow never breaks one
     if root is None:
+        if given or pushes or mandates or posts or closes:  # item 70: a question devproc reads is never lost silently
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                                     "additionalContext": NO_ROOT_NOTE[why] % cwd}}))
         return 0
     # item 43 (D-01): every other answered question gets its gate line, with the clock's time
     record_clicks(root, [q for q in questions if isinstance(q, dict) and q.get("header") not in special], answers)
@@ -1678,7 +1705,7 @@ def stop_check(raw):
     if not isinstance(ev, dict) or ev.get("hook_event_name") != "Stop" or ev.get("stop_hook_active") is not False:
         return 0
     try:
-        root = devproc_root(ev.get("cwd") or os.getcwd())
+        root = hook_root(ev)[0]
         if root is None:
             return 0
         task = open_task(root)

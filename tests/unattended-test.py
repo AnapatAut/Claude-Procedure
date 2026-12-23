@@ -21,6 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "plugin", "scripts", "unattended.py")
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com", GIT_CONFIG_GLOBAL=os.devnull)
+ENV.pop("CLAUDE_PROJECT_DIR", None)  # item 70: the hooks read it; a test never reaches the real project (M-10)
 LABEL = "Unattended (devproc)"
 
 MUTANTS = [
@@ -391,6 +392,23 @@ MUTANTS = [
      'cfg.get("endWithPrompt") in (False, "false"))'),
     ("68: an unreadable config turns it off", "    except (OSError, ValueError):\n        return True\n",
      "    except (OSError, ValueError):\n        return False\n"),
+    # item 70 (0.2.47): the hooks fall back to CLAUDE_PROJECT_DIR when the session's folder left the project
+    ("70: CLAUDE_PROJECT_DIR not read", '    project = os.environ.get("CLAUDE_PROJECT_DIR")', "    project = None"),
+    ("70: CLAUDE_PROJECT_DIR before the cwd",
+     "    for path in [cwd] + ([project] if project and os.path.isabs(project) else []):",
+     "    for path in ([project] if project and os.path.isabs(project) else []) + [cwd]:"),
+    ("70: a relative CLAUDE_PROJECT_DIR read", "([project] if project and os.path.isabs(project) else [])",
+     "([project] if project else [])"),
+    ("70: git steps run in the folder outside", "            return root, path, None", "            return root, cwd, None"),
+    # review round 1: a git that cannot answer stops the lookup, and the note says why
+    ("70: a git failure falls back", '            return None, path, "git"', "            continue"),
+    ("70: the git note names the session's folder", '            return None, path, "git"',
+     '            return None, cwd, "git"'),
+    ("70: the note does not say git failed", "NO_ROOT_NOTE[why] % cwd", 'NO_ROOT_NOTE["none"] % cwd'),
+    ("70: no note when nothing was recorded", "        if given or pushes or mandates or posts or closes:  # item 70",
+     "        if False:  # item 70"),
+    ("70: the Stop hook reads the cwd only", "        root = hook_root(ev)[0]",
+     '        root = devproc_root(ev.get("cwd") or os.getcwd())'),
     ("67: the note repeats the steps", 'do not repeat them: end with one line `STILL WAITING: <what>, "\n'
      '             "your steps from <time>, unchanged`. "',
      'repeat them. "'),
@@ -676,6 +694,100 @@ def transcript(d, entries, name="t.jsonl"):
     with open(p, "w") as f:
         f.write("\n".join(lines) + "\n")
     return p
+
+
+def project_dir_cases(script, root, check):
+    """item 70: the session's folder left the project (a `cd` outside it): the answer and Stop hooks use
+    CLAUDE_PROJECT_DIR; with no devproc project either way, an answer devproc reads gets a note, never silence."""
+    outside = os.path.join(root, "outside")  # a plain folder: no git repo, no devproc
+    os.makedirs(outside)
+    d = project(root, "h70a")
+    with_dir = dict(ENV, CLAUDE_PROJECT_DIR=d)
+    rc, out = run(script, ["--hook"], outside, event(outside), env=with_dir)
+    m = mandate(d)
+    check("70 Mode click from a folder outside -> switched in CLAUDE_PROJECT_DIR", rc == 0 and m is not None
+          and m.get("task") == "2026-12-04-item-9-x" and "unattended mode is on" in out
+          and 'mode: "Unattended (devproc)"' in decisions_md(d), out)
+    d = project(root, "h70b")
+    rc, out = run(script, ["--hook"], outside, event(outside, header="Proceed?", picked="Go"),
+                  env=dict(ENV, CLAUDE_PROJECT_DIR=d))
+    check("70 another question from outside -> its gate line in CLAUDE_PROJECT_DIR", rc == 0
+          and 'Proceed?: typed: "Go"' in decisions_md(d) and out == "", out + decisions_md(d))
+    rc, out = run(script, ["--hook"], outside, event(outside))
+    check("70 Mode click from outside, no CLAUDE_PROJECT_DIR -> said, nothing recorded", rc == 0
+          and "this answer was not recorded" in out and "is in no devproc project" in out and outside in out
+          and os.listdir(outside) == [], out)
+    for h in ("Mandate", "Push", "Post", "Close"):
+        rc, out = run(script, ["--hook"], outside, event(outside, header=h, picked="x"))
+        check("70 %s answer from outside, no project -> said" % h, rc == 0 and "this answer was not recorded" in out, out)
+    rc, out = run(script, ["--hook"], outside, event(outside, header="Proceed?", picked="Go"))
+    check("70 another question from outside, no project -> quiet", rc == 0 and out == "", out)
+    # a relative path that would lead to a project from the hook's folder
+    rc, out = run(script, ["--hook"], outside, event(outside), env=dict(ENV, CLAUDE_PROJECT_DIR="../h70a"))
+    check("70 a relative CLAUDE_PROJECT_DIR is not read", rc == 0 and "this answer was not recorded" in out, out)
+    d, other = project(root, "h70c"), project(root, "h70d")
+    rc, out = run(script, ["--hook"], d, event(d), env=dict(ENV, CLAUDE_PROJECT_DIR=other))
+    check("70 a cwd in a devproc project keeps its own root", rc == 0 and mandate(d) is not None
+          and mandate(other) is None, out)
+    d = started(root, "h70e")
+    br = "item-9-x"
+    sha = subprocess.run(["git", "rev-parse", br], cwd=d, capture_output=True, text=True, env=ENV).stdout.strip()
+    q = {"question": "Push now?\ndevproc push: origin %s=%s" % (br, sha), "header": "Push",
+         "options": [{"label": "Push (devproc)", "description": "x"}, {"label": "Not yet", "description": "y"}]}
+    ev = json.dumps({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "cwd": outside,
+                     "tool_input": {"questions": [q]},
+                     "tool_response": {"questions": [q], "answers": {q["question"]: "Push (devproc)"}}})
+    rc, out = run(script, ["--hook"], outside, ev, env=dict(ENV, CLAUDE_PROJECT_DIR=d))
+    p = mandate(d, "PUSHPASS")
+    check("70 Push click from outside -> pass for the project's repo", rc == 0 and p is not None
+          and p.get("repo") == os.path.realpath(os.path.join(d, ".git"))
+          and p.get("refs") == {"refs/heads/" + br: sha} and "push pass recorded" in out and "no push pass" not in out,
+          out)
+    # review round 1: a session folder in a git repo of its own inside the project (no devproc there): the pass
+    # binds to the project's repo, never the nested one
+    nested = os.path.join(d, "sub")
+    os.makedirs(nested)
+    sh("git", "init", "-q", "-b", br, cwd=nested)
+    sh("git", "commit", "-q", "--allow-empty", "-m", "nested", cwd=nested)
+    if p is not None:  # a planted defect that wrote no pass above is red there, never a crash here (item 45)
+        os.remove(os.path.join(d, ".claude", "devproc", "PUSHPASS"))
+    rc, out = run(script, ["--hook"], nested, ev.replace(json.dumps(outside), json.dumps(nested)),
+                  env=dict(ENV, CLAUDE_PROJECT_DIR=d))
+    p = mandate(d, "PUSHPASS")
+    check("70 Push click from a nested repo -> pass for the project's repo", rc == 0 and p is not None
+          and p.get("repo") == os.path.realpath(os.path.join(d, ".git"))
+          and p.get("refs") == {"refs/heads/" + br: sha} and "no push pass" not in out, out)
+    # review round 1: git missing (or slow) for the cwd: no fall back, and the note says git could not tell
+    nogit = os.path.join(root, "nogit-path")
+    os.makedirs(nogit)
+    d = project(root, "h70g")
+    rc, out = run(script, ["--hook"], outside, event(outside), env=dict(ENV, CLAUDE_PROJECT_DIR=d, PATH=nogit))
+    check("70 git missing -> said, nothing recorded", rc == 0 and "git could not tell" in out and mandate(d) is None, out)
+    # review round 2: git fails for the cwd but would answer for CLAUDE_PROJECT_DIR: still no fall back; and when
+    # only the project folder fails, the note names that folder
+    code = ("import importlib.util, json, os, sys\nspec = importlib.util.spec_from_file_location('u', sys.argv[1])\n"
+            "u = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(u)\nreal = u.devproc_root\n"
+            "def fake(p):\n    if p == sys.argv[4]:\n        raise u.subprocess.TimeoutExpired('git', 20)\n"
+            "    return real(p)\nu.devproc_root = fake\nos.environ['CLAUDE_PROJECT_DIR'] = sys.argv[3]\n"
+            "print(json.dumps(u.hook_root({'cwd': sys.argv[2]})))\n")
+
+    def root_of(cwd, project_dir, failing):
+        r = subprocess.run([sys.executable, "-I", "-c", code, script, cwd, project_dir, failing], capture_output=True,
+                           text=True, timeout=60, env=ENV, stdin=subprocess.DEVNULL)
+        return r.stdout.strip(), r.stdout + r.stderr
+    d = project(root, "h70i")
+    got, detail = root_of(outside, d, outside)
+    check("70 git fails for the cwd only -> no fall back", got == json.dumps([None, outside, "git"]), detail)
+    got, detail = root_of(outside, d, d)
+    check("70 git fails for the project folder -> the note's folder is that one",
+          got == json.dumps([None, d, "git"]), detail)
+    d = project(root, "h70f")
+    t = transcript(d, EARLIER + [("prompt", "p2"), ("use", "Bash"), ("result", "p2"), ("text",)])
+    rc, out = run(script, ["--stop-hook"], outside, stop_ev(outside, t), env=dict(ENV, CLAUDE_PROJECT_DIR=d))
+    check("70 Stop hook from outside -> its note for CLAUDE_PROJECT_DIR's task", rc == 0
+          and "devproc (rule 10-modes.md, Stop hook): this turn in task 2026-12-04-item-9-x" in out, out)
+    rc, out = run(script, ["--stop-hook"], outside, stop_ev(outside, t))
+    check("70 Stop hook from outside, no project -> quiet", rc == 0 and out == "", out)
 
 
 def stop_ev(d, path, prompt="p2", active=False, background=(), last="done"):
@@ -2438,6 +2550,7 @@ def cases(script):
               and "z (written" not in decisions_md(d), out + decisions_md(d))
         rc, out = run(script, ["gate", "the owner’s Push answer"], d)
         check("43 devproc gate refuses the typographic apostrophe too", rc == 1 and "cannot read as" in out, out)
+        project_dir_cases(script, root, check)
         stop_cases(script, root, check)
     finally:
         shutil.rmtree(root)
