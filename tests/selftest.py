@@ -694,6 +694,9 @@ def privacy_cases(tmp, remote, me):
     mrv = None  # set below, once verified() exists
     write(os.path.join(mr, "body.md"), "Work for item 9.\n")
     write(os.path.join(mr, "leak.md"), "Done by %s.\n" % PRIV)
+    # item 73 (review 1): the sha the ship ask's first line must name, from the fixture itself
+    mr_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=mr, capture_output=True, text=True,
+                             env=ENV).stdout.strip()[:12]
     # review of items 39 + 41: the release title (the repo's name here) is scanned too
     mrt = mandate_repo(mandate={"task": "2026-12-04-item-9-x", "branch": "item-9-x", "by": "test",
                                 "at": "2026-12-04T10:00:00+07:00", "ghrepo": "example/" + PRIV}, pin=True)
@@ -804,6 +807,31 @@ def privacy_cases(tmp, remote, me):
              "[private-name]"),
             ("ship --release --dry-run passes", sw("devproc ship --title t --body-file body.md --merge --release 1.2.3 "
                                                   "--notes body.md --dry-run", mr), N, None),
+            # item 73: each ask starts with the gist in the EXPECTED APPROVAL form (a phone shows the ask, not the chat)
+            ("73 push ask: first line", sw("devproc push", mr), A,
+             "^EXPECTED APPROVAL: devproc push: push item-9-x to origin.\ndevproc (P17"),
+            # review 1: without --base (and --merge) gh picks the repo's default branch, which the guard does not know
+            ("73 pr ask: first line", sw("devproc pr --title t --body-file body.md", mr), A,
+             "^EXPECTED APPROVAL: devproc pr: open the PR of item-9-x to the repo's default branch.\ndevproc (P17"),
+            ("73 pr ask --base: first line", sw("devproc pr --title t --body-file body.md --base dev", mr), A,
+             "^EXPECTED APPROVAL: devproc pr: open the PR of item-9-x to dev.\ndevproc (P17"),
+            ("73 ship ask: first line", sw("devproc ship --title t --body-file body.md", mr), A,
+             "^EXPECTED APPROVAL: devproc ship: push item-9-x, open its PR to the repo's default branch.\n"
+             "devproc (P17"),
+            ("73 ship --merge: first line names main and the sha", sw("devproc ship --title t --body-file body.md "
+                                                                     "--merge", mr), A,
+             "^EXPECTED APPROVAL: devproc ship: push item-9-x, open its PR to main, merge main to %s.\ndevproc (P17"
+             % mr_head),
+            ("73 ship --merge --base: first line", sw("devproc ship --title t --body-file body.md --base dev --merge",
+                                                      mr), A,
+             "^EXPECTED APPROVAL: devproc ship: push item-9-x, open its PR to dev, merge dev to %s.\n" % mr_head),
+            ("73 ship --release: first line", sw("devproc ship --title t --body-file body.md --merge --release 1.2.3 "
+                                                 "--notes body.md", mr), A, ", release v1.2.3.\ndevproc (P17"),
+            ("73 ship, an odd base: quoted in the first line", sw("devproc ship --title t --body-file body.md --base "
+                                                                  "'dev, no merge'", mr), A,
+             'open its PR to "dev, no merge".\n'),
+            ("73 ship, a long base: cut with a sign", sw("devproc ship --title t --body-file body.md --base %s"
+                                                         % ("b" * 70), mr), A, 'open its PR to "%s...".\n' % ("b" * 60)),
             ("pr --merge asks with the option list", sw("devproc pr --title t --body-file body.md --merge", mr), A,
              "takes --title"),
             ("ship without a mandate asks", sw("devproc-unattended ship --title t --body-file body.md",
@@ -2332,7 +2360,8 @@ def run_cases(tmp, st):
     def report(case, got, why):
         name, ev, want = case[:3]
         must = case[3] if len(case) > 3 else None
-        ok = got == want and (must is None or must in why)
+        # item 73 (review 1): a must text starting with "^" must start the reason
+        ok = got == want and (must is None or (why.startswith(must[1:]) if must.startswith("^") else must in why))
         if got == "deny" and any(x in why for x in ECHO_NEVER):
             ok, why = False, "a deny reason quotes the matched text: " + why
         print("%s  %-26s want=%-5s got=%-5s %s" % ("ok " if ok else "BAD", name, want, got,

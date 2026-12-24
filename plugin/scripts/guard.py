@@ -51,7 +51,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.2.49"
+VERSION = "0.2.50"
 MAX_DIFF_BYTES = 20 * 1024 * 1024
 MAX_HISTORY_BYTES = 200 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024  # a file read whole: an untracked file, or one git calls binary
@@ -2235,6 +2235,24 @@ def release_title_at(cwd, ghrepo, version):
     return "%s %s" % (name, version)
 
 
+PLAIN_NAME_RX = re.compile(r"[A-Za-z0-9._/-]{1,60}")
+
+
+def plain_name(s):
+    """A branch, base or version for the ask's first line: as is when it is a plain name, else quoted and cut short,
+    so text the agent chose cannot read as the guard's own words (item 73)."""
+    if PLAIN_NAME_RX.fullmatch(s):
+        return s
+    one = " ".join(s.split())
+    return json.dumps(one[:60] + ("..." if len(one) > 60 else ""))
+
+
+def ask_headline(gist):
+    """The first line of an ask for devproc ship, push or pr (item 73): the gist in the form of the agent's
+    EXPECTED APPROVAL line, since a phone shows the ask's text but not the chat line before it."""
+    return "EXPECTED APPROVAL: %s.\n" % gist
+
+
 def mandate_cmd(cmd, cwd):
     """The decision for `devproc push|pr|ship` (or its old name devproc-unattended): one ask that says what goes where (D-10: the push and
     the pull request always need the owner's go, also in unattended mode), a deny on a leak or a privacy hit, or
@@ -2284,7 +2302,8 @@ def mandate_cmd(cmd, cwd):
     if sub == "push":
         if dry:
             return None
-        return ("ask", head + push_text + ". The push needs the owner's explicit go, also in unattended mode.")
+        return ("ask", ask_headline("devproc push: push %s to origin" % plain_name(branch)) + head + push_text
+                + ". The push needs the owner's explicit go, also in unattended mode.")
     take = {"--title", "--body-file", "--base"}
     words, k2, title = ["gh", "pr", "create", "--head", branch], 0, ""
     merge, version, notes, base = False, None, None, "main"
@@ -2310,6 +2329,9 @@ def mandate_cmd(cmd, cwd):
         else:
             return ("ask", head + "`devproc %s` takes --title, --body-file, --base and --draft only. "
                     "It needs the owner's explicit go." % sub)
+    # item 73 (review 1): the pull request goes to --base, or with --merge to the base the merge fast-forwards
+    # (unattended.py adds it); else gh opens it to the repo's default branch, which the guard does not know
+    pr_to = ("to %s" % plain_name(base)) if merge or "--base" in words[5::2] else "to the repo's default branch"
     if (version or notes) and not (version and notes and merge):
         return ("deny", head + "`devproc ship --release V` needs --notes N and --merge too.")
     if merge and "--draft" in args:
@@ -2332,21 +2354,26 @@ def mandate_cmd(cmd, cwd):
                "clean" % (branch, m.get("ghrepo") or "origin's repo", shown))
     if sub == "ship":
         end = ""
+        # item 73: the gist first, in the EXPECTED APPROVAL form, since a phone shows this text but not the chat
+        gist = "devproc ship: push %s, open its PR %s" % (plain_name(branch), pr_to)
         if merge:
             r = git(cwd, "rev-parse", "--verify", "-q", "HEAD")
             sha = r.stdout.decode(errors="replace").strip()[:12] if r.returncode == 0 else "HEAD"
             shown_base = json.dumps(base)  # whole: devproc refuses any name but [A-Za-z0-9._/-]
             end += ("; then MERGE: fast-forward %s on origin to %s (a plain push, no force: the remote takes it only "
                     "as a fast-forward)" % (shown_base, sha))
+            gist += ", merge %s to %s" % (plain_name(base), sha)
         if version:
             shown_v = json.dumps(" ".join(version.split())[:40])
             shown_n = json.dumps(" ".join(notes.split())[:120])
+            gist += ", release v%s" % plain_name(version)
             end += ("; then RELEASE: tag v%s at that commit, push the tag, and create the GitHub release titled %s "
                     "with the notes file %s (privacy scan of the title and notes: clean)"
                     % (shown_v.strip('"'), json.dumps(rel_title[:120]), shown_n))
-        return ("ask", head + push_text + "; then " + pr_text + end + ". All of it needs the owner's explicit go, "
-                "once, also in unattended mode.")
-    return ("ask", head + pr_text + ". The pull request needs the owner's explicit go, also in unattended mode.")
+        return ("ask", ask_headline(gist) + head + push_text + "; then " + pr_text + end + ". All of it needs the "
+                "owner's explicit go, once, also in unattended mode.")
+    return ("ask", ask_headline("devproc pr: open the PR of %s %s" % (plain_name(branch), pr_to))
+            + head + pr_text + ". The pull request needs the owner's explicit go, also in unattended mode.")
 
 
 # review round 1 of item 35 (S-1): spellings that name a protected file without writing its name plainly

@@ -46,7 +46,7 @@ On the session's PATH once the plugin is loaded. The agent may run all of these;
 
 ## Choice prompts devproc reads
 
-Before a step that raises a prompt outside these (a Claude Code permission prompt, a guard ask, a subagent's probe), say it first: `EXPECTED APPROVAL: <what runs>, <where>, <why>` (since 0.2.37).
+Before a step that raises a prompt outside these (a Claude Code permission prompt, a guard ask, a subagent's probe), say it first: `EXPECTED APPROVAL: <what runs>, <where>, <why>` (since 0.2.37). The guard's asks that say what `devproc ship`, `push` and `pr` will do start with such a line too, since a phone shows the ask but not the chat (since 0.2.50).
 
 A hook reads the owner's click. A typed answer (the free-text field) is never read as a switch or a go: ask again. The one exception is a typed Mandate answer that names a range: it becomes the Range (the Mode click still does the switch).
 

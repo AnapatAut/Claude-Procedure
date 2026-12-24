@@ -258,9 +258,10 @@ MUTANTS = [
     ('git reads may not name it', 'or sub in MANDATE_GIT_READS):\n                    return MANDATE_DENY',
      'or False):\n                    return MANDATE_DENY'),
     ('worktree walk-up not followed', '            if m:\n                dp = os.path.join(os.path.realpath(os.path.join(d, m.group(1)))', '            if False:\n                dp = os.path.join(os.path.realpath(os.path.join(d, m.group(1)))'),
-    ('dedicated push passes without an ask', '        return ("ask", head + push_text + ". The push needs', '        return None\n        return ("ask", head + push_text + ". The push needs'),
-    ('dedicated pr passes without an ask', '    return ("ask", head + pr_text + ". The pull request needs', '    return None\n    return ("ask", head + pr_text + ". The pull request needs'),
-    ('push --dry-run asks', '        if dry:\n            return None\n        return ("ask", head + push_text', '        if False:\n            return None\n        return ("ask", head + push_text'),
+    # item 73 retargeted these three to the same behaviour after the asks got their EXPECTED APPROVAL first line
+    ('dedicated push passes without an ask', '        return ("ask", ask_headline("devproc push: push', '        return None\n        return ("ask", ask_headline("devproc push: push'),
+    ('dedicated pr passes without an ask', '    return ("ask", ask_headline("devproc pr: open the PR of', '    return None\n    return ("ask", ask_headline("devproc pr: open the PR of'),
+    ('push --dry-run asks', '        if dry:\n            return None\n        return ("ask", ask_headline("devproc push', '        if False:\n            return None\n        return ("ask", ask_headline("devproc push'),
     ('pr --dry-run asks', '    if dry:\n        return None\n    # the agent writes the title', '    if False:\n        return None\n    # the agent writes the title'),
     ('text fed to a shell not checked', '    if FED_TO_SHELL.search(cmd) and SWITCH_TEXT.search(cmd):\n        return [(None, None)]', '    if False:\n        return [(None, None)]'),
     ('shell script argument not checked', '            elif b in WRAPPERS or b in SHELLS or re.match(r"^python[0-9.]*$", b):', '            elif b in WRAPPERS or re.match(r"^python[0-9.]*$", b):'),
@@ -304,7 +305,7 @@ MUTANTS = [
     # review round 1 (A-005): the first form left `note` unset for ship, a crash, not a skipped scan
     ('ship skips the leak scan', '    if sub in ("push", "ship"):\n        hits, note = leak_scan', '    if sub == "ship":\n        hits, note = [], "not run"\n    if sub == "push":\n        hits, note = leak_scan'),
     ('ship ask leaves out the PR', 'push_text + "; then " + pr_text + end', 'push_text + end'),
-    ('ship ask leaves out the push', '        return ("ask", head + push_text + "; then "', '        return ("ask", head + "then "'),
+    ('ship ask leaves out the push', '        return ("ask", ask_headline(gist) + head + push_text + "; then "', '        return ("ask", ask_headline(gist) + head + "then "'),
     ('PR title shown unquoted', '    shown = json.dumps(shown[:100] + ("..." if len(shown) > 100 else ""))', '    shown = title'),
     # item 25 / 27 (0.2.16): the switch files, the command's name, other PermissionRequest hooks
     ('python -m unattended not a run', '            elif interp and b == "unattended":  # python -m', '            elif False:  # python -m'),
@@ -760,6 +761,26 @@ MUTANTS = [
     ('42 post: a used post kept', '    rest = [e for e in posts if e is not entry]', '    rest = posts'),
     ('42 post: an older pass refused', '[{"id": p.get("id"), "sha256": p.get("sha256"), "done": False}] if isinstance(p, dict) else [])',
      '[] if isinstance(p, dict) else [])'),
+    # item 73: the asks of devproc ship, push and pr start with the gist, in the EXPECTED APPROVAL form
+    ('73 push ask without its first line', '        return ("ask", ask_headline("devproc push: push %s to origin" % plain_name(branch)) + head',
+     '        return ("ask", head'),
+    ('73 pr ask without its first line', '    return ("ask", ask_headline("devproc pr: open the PR of %s %s" % (plain_name(branch), pr_to))\n            + head',
+     '    return ("ask", head'),
+    ('73 ship ask without its first line', 'ask_headline(gist) + head + push_text', 'head + push_text'),
+    ('73 ship first line: the merge not named', '            gist += ", merge %s to %s" % (plain_name(base), sha)\n', '\n'),
+    ('73 ship first line: the release not named', '            gist += ", release v%s" % plain_name(version)\n', '\n'),
+    # review 1: the base named only when the PR goes there (--base, or --merge's base); the sha, the cut sign, the start
+    ('73 first line: a base named when gh picks it', 'pr_to = ("to %s" % plain_name(base)) if merge or "--base" in words[5::2] else',
+     'pr_to = ("to %s" % plain_name(base)) if True else'),
+    ('73 first line: --base not named', 'pr_to = ("to %s" % plain_name(base)) if merge or "--base" in words[5::2] else',
+     'pr_to = ("to %s" % plain_name(base)) if merge else'),
+    ('73 first line: --merge\'s base not named', 'pr_to = ("to %s" % plain_name(base)) if merge or "--base" in words[5::2] else',
+     'pr_to = ("to %s" % plain_name(base)) if "--base" in words[5::2] else'),
+    ('73 ship first line: the sha not named', '", merge %s to %s" % (plain_name(base), sha)', '", merge %s to %s" % (plain_name(base), "HEAD")'),
+    ('73 first line: an odd name shown as is', '    if PLAIN_NAME_RX.fullmatch(s):\n        return s', '    if True:\n        return s'),
+    ('73 first line: a cut without a sign', '    return json.dumps(one[:60] + ("..." if len(one) > 60 else ""))', '    return json.dumps(one[:60])'),
+    ('73 first line: no line break after it', '    return "EXPECTED APPROVAL: %s.\\n" % gist', '    return "EXPECTED APPROVAL: %s. " % gist'),
+    ('73 first line: text before it', '    return "EXPECTED APPROVAL: %s.\\n" % gist', '    return "devproc: EXPECTED APPROVAL: %s.\\n" % gist'),
 ]
 
 

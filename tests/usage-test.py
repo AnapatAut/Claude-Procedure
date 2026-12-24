@@ -297,6 +297,13 @@ MODE_MUST = [
     ("close", "it is not running (no `~/.claude/sessions/*.json` names the id", "close: not running"),
     ("close", "Nothing else: not a project folder or its `memory/` folder, nothing of another session",
      "close: nothing else deleted"),
+    # item 73 (0.2.50): the guard's ship, push and pr asks carry the EXPECTED APPROVAL line, since a phone shows them
+    ("rule", "the guard's asks that say what `devproc ship`, `push` and `pr` will do start with such a line themselves "
+             "(since 0.2.50); still write yours", "rule: the guard's asks carry the line"),
+    ("decision", "the guard's asks that say what `devproc ship`, `push` and `pr` will do start with an "
+                 "`EXPECTED APPROVAL:` line of their own", "decision: the guard's asks carry the line"),
+    ("guide", "The guard's asks that say what `devproc ship`, `push` and `pr` will do start with such a line too",
+     "guide: the guard's asks carry the line"),
     # item 65 (0.2.42, D-02): the Mandate labels name only what differs
     ("decision", "The Mandate labels name only what differs from that default", "decision: short Mandate labels"),
     ("decision", "`Merge + release`, `Merge, no release` and `PR only, I review`", "decision: the branch ends"),
