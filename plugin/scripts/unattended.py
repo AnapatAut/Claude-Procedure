@@ -118,8 +118,35 @@ CLOSED = os.path.join(".claude", "devproc", "CLOSED")
 # the lines a Post question carries, one per item: devproc post: <id> sha256=<the file's sha256>
 # item 51 (D-01): or devproc post: <id> file=run/<path>, the file in the task's run/ folder, hashed at the click
 # item 42 (D-01): ` done` at the end sets that item Done in the same write, when the task shipped
-POST_LINE = re.compile(r"(?m)^[ \t>*`-]*devproc post:[ \t]+([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]+"
+# item 71: the id may be a comma list, with numeric ranges (3,27-30): one line for items that share the file
+POST_ID = r"[A-Za-z0-9][A-Za-z0-9_-]*"
+POST_LINE = re.compile(r"(?m)^[ \t>*`-]*devproc post:[ \t]+(" + POST_ID + r"(?:[ \t]*,[ \t]*" + POST_ID + r")*)[ \t]+"
                        r"(?:sha256=([0-9a-f]{64})|file=(" + RUN_FILE + r"))([ \t]+done)?[ \t`]*$")
+# review rounds 1-2: every `devproc post:` in the question, wherever on its line, must start a line POST_LINE reads,
+# so no item the owner read is dropped (a numbered `2. devproc post: 4 ...` line, or prose naming it, refuses)
+POST_START = re.compile(r"devproc post:")
+POST_RANGE = re.compile(r"([0-9]+)-([0-9]+)")
+POST_IDS_MAX = 50  # item 71: the most items one Post question names, ranges counted out
+
+
+def post_ids(text):
+    """item 71: the item ids one `devproc post:` line names, in order: a comma list whose numeric parts `a-b` are
+    ranges (a below b, no leading zeros). Raises Refused on a range it cannot read."""
+    ids = []
+    for part in re.split(r"[ \t]*,[ \t]*", text):
+        m = POST_RANGE.fullmatch(part)
+        if not m:
+            ids.append(part)
+            continue
+        a, b = m.groups()  # review round 1: at most 9 digits, read before int() (a very long number raises)
+        if (len(a) > 9 or len(b) > 9 or a[0] == "0" or b[0] == "0" or int(a) >= int(b)
+                or int(b) - int(a) >= POST_IDS_MAX):
+            raise Refused("the range %s in a `devproc post:` line is not a range of item numbers (low-high, the low "
+                          "one first, no leading zeros, at most %d items)" % (part, POST_IDS_MAX))
+        ids += [str(n) for n in range(int(a), int(b) + 1)]
+    return ids
+
+
 STATUS_LINE = re.compile(r"(?m)^([ \t]*[-*][ \t]*\**Status\**[ \t]*:\**[ \t]*)[^\n]*$")
 MODE_LINE = re.compile(r"(?m)^([ \t]*[-*][ \t]*\**Mode\**[ \t]*:\**[ \t]*)[^\n]*$")
 RANGE_LINE = re.compile(r"(?m)^[ \t]*[-*][ \t]*\**Range\**[ \t]*:\**[ \t]*(\S[^\n]*)?$")
@@ -1349,16 +1376,23 @@ def close_task(root, task):
 
 def post_pass(root, question, label=POST_LABEL):
     """Record the owner's Post click as a one-time pass for exactly the tracker posts the question's lines name (one
-    line per item: the id and the file's sha256, `done` when the item is to be set Done); returns the note for the
-    agent. With a close label the click also closes the task (item 36); with the Done label each `done` item whose
-    task shipped is set Done in its post's write (item 42). Raises Refused."""
+    line per item, or per list of items that share the file (item 71): the id and the file's sha256, `done` when the
+    item is to be set Done); returns the note for the agent. With a close label the click also closes the task (item
+    36); with the Done label each `done` item whose task shipped is set Done in its post's write (item 42). Raises
+    Refused."""
     task = open_task(root)
-    lines = POST_LINE.findall(question)
+    lines = [(item, sha, rel, done) for ids, sha, rel, done in POST_LINE.findall(question) for item in post_ids(ids)]
     if not lines:
         raise Refused("the Post question must carry one line per item, `devproc post: <id> sha256=<the file's sha256>` "
-                      "or `devproc post: <id> file=run/<path>`, with ` done` after it for an item to set Done")
+                      "or `devproc post: <id> file=run/<path>`, with ` done` after it for an item to set Done (items "
+                      "that share the file may share a line: `devproc post: 3,27-30 file=run/<path>`)")
+    if len(POST_START.findall(question)) != len(POST_LINE.findall(question)):
+        raise Refused("a `devproc post:` in the Post question is not a line the hook can read (each must start its own "
+                      "line, with no empty part in its list and a sha256= or file=): no item is passed")
     if len({ln[0] for ln in lines}) != len(lines):
         raise Refused("the Post question names an item twice")
+    if len(lines) > POST_IDS_MAX:
+        raise Refused("the Post question names %d items, more than %d" % (len(lines), POST_IDS_MAX))
     wants_done = [ln[0] for ln in lines if ln[3]]
     if wants_done and label != POST_CLOSE_DONE_LABEL:
         raise Refused("a line says `done`, but the answer was not \"%s\"" % POST_CLOSE_DONE_LABEL)

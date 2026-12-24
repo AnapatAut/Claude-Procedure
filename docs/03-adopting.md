@@ -130,6 +130,8 @@ In unattended mode, when the mandate's Range names merge (and release), steps 1 
 
 0.2.45: the owner may turn off the end-every-turn-with-a-prompt rule for a project with `"endWithPrompt": false` in `.claude/devproc/config.json`; a turn may then end with plain text and the Stop hook gives no note. Rulings, gates and the Mode, Mandate, Push, Post and close clicks stay choice prompts. A missing key means on (item 68). A project that changed its own `10-modes.md` keeps it on upgrade: copy the sentence from the diff the upgrade prints.
 
+0.2.48: a Post question may name several items on one line when they share the file and the ` done`: `devproc post: 3,27-30 file=run/<path> done` (item 71), so a close of many items stays short on a phone. One line per item still works. Nothing to do on upgrade.
+
 0.2.47: the choice-prompt hook and the Stop hook still work after the session's working folder left the project (a `cd` into a folder outside it): they fall back to `CLAUDE_PROJECT_DIR` (item 70). Before, the Mode, Push, Post and Close clicks and every gate line were silently lost there. When no devproc project is found either way, or git cannot answer for the working folder (then there is no fall back), an answer devproc reads gets a note saying nothing was recorded and why. Nothing to do on upgrade.
 
 0.2.46: the `STILL WAITING:` line is for any later turn while the same owner steps still wait, the owner's turn too, not only one a background task started; a plain sentence that points back draws the Stop hook's note (item 69). Wording only: rule 10-modes, the decision skill and the hook's note. A project that changed its own `10-modes.md` keeps it on upgrade: copy the sentence from the diff the upgrade prints.

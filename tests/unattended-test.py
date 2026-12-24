@@ -409,6 +409,23 @@ MUTANTS = [
      "        if False:  # item 70"),
     ("70: the Stop hook reads the cwd only", "        root = hook_root(ev)[0]",
      '        root = devproc_root(ev.get("cwd") or os.getcwd())'),
+    # item 71 (0.2.48): one devproc post line for several items
+    ("71: a list line not read", 'POST_ID + r"(?:[ \\t]*,[ \\t]*" + POST_ID + r")*)[ \\t]+"', 'POST_ID + r")[ \\t]+"'),
+    ("71: only a list's first item posted", "for item in post_ids(ids)]", "for item in post_ids(ids)[:1]]"),
+    ("71: ranges not expanded", "        m = POST_RANGE.fullmatch(part)", "        m = None"),
+    ("71: a range's last item left out", "range(int(a), int(b) + 1)", "range(int(a), int(b))"),
+    ("71: a reversed range read", 'b[0] == "0" or int(a) >= int(b)\n', 'b[0] == "0"\n'),
+    ("71: leading zeros read", 'or a[0] == "0" or b[0] == "0" or', "or"),
+    ("71: a range of any size read", "or int(b) - int(a) >= POST_IDS_MAX):", "or False):"),
+    ("71: any number of items read", "    if len(lines) > POST_IDS_MAX:", "    if False:"),
+    # review round 1: the largest allowed inputs pass; an unreadable line refuses; numbers over 9 digits refused
+    ("71: the widest range refused", "int(b) - int(a) >= POST_IDS_MAX):", "int(b) - int(a) >= POST_IDS_MAX - 1):"),
+    ("71: 50 items refused", "    if len(lines) > POST_IDS_MAX:", "    if len(lines) >= POST_IDS_MAX:"),
+    ("71: an unreadable post line skipped",
+     "    if len(POST_START.findall(question)) != len(POST_LINE.findall(question)):", "    if False:"),
+    ("71: a post line not at a line's start skipped", 'POST_START = re.compile(r"devproc post:")',
+     'POST_START = re.compile(r"(?m)^[ \\t>*`-]*devproc post:")'),
+    ("71: a number over 9 digits read", "if (len(a) > 9 or len(b) > 9 or a[0]", "if (a[0]"),
     ("67: the note repeats the steps", 'do not repeat them: end with one line `STILL WAITING: <what>, "\n'
      '             "your steps from <time>, unchanged`. "',
      'repeat them. "'),
@@ -2013,6 +2030,49 @@ def cases(script):
                                                      picked="Post, close, Done (devproc)"))
         check("42 the Done label with no done line -> no pass, not closed", rc == 0
               and mandate(d, "POSTPASS") is None and mandate(d, "CLOSED") is None and "no line says" in out, out)
+        # item 71: one line for items that share the file: a comma list with numeric ranges
+        d = project(root, "pl1")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 3, 27-30 sha256=%s\ndevproc post: 5 sha256=%s"
+                                                     % (sha_, "cd" * 32)))
+        p = mandate(d, "POSTPASS") or {}
+        check("71 a list line with a range, then a line of its own -> one post each, in order, each command named",
+              rc == 0 and [(e.get("id"), e.get("sha256")) for e in p.get("posts", [])]
+              == [(i, sha_) for i in ("3", "27", "28", "29", "30")] + [("5", "cd" * 32)]
+              and all("post %s FILE --sha256 %s" % (i, sha_) in out for i in ("3", "27", "28", "29", "30"))
+              and "post 5 FILE --sha256 " + "cd" * 32 in out, out)
+        d = project(root, "pl2")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: AB-12,AB-13 sha256=" + sha_))
+        p = mandate(d, "POSTPASS") or {}
+        check("71 ids with a dash that are not numbers -> each one item, no range", rc == 0
+              and [e.get("id") for e in p.get("posts", [])] == ["AB-12", "AB-13"], out)
+        d = project(root, "pl3")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 3,4 sha256=%s done" % sha_,
+                                                     picked="Post and close (devproc)"))
+        check("71 a list line with done, no Done label -> no pass, not closed (done holds for each item)", rc == 0
+              and mandate(d, "POSTPASS") is None and mandate(d, "CLOSED") is None
+              and "but the answer was not" in out, out)
+        for name, text, want in (("pl5", "3-5\ndevproc post: 4", "names an item twice"),
+                                 ("pl6", "3,3", "names an item twice"),
+                                 ("pl7", "30-27", "not a range of item numbers"),
+                                 ("pl8", "5-5", "not a range of item numbers"),
+                                 ("pl9", "07-09", "not a range of item numbers"),
+                                 ("pl10", "1-60", "not a range of item numbers"),
+                                 ("pl11", "1-40,41-60", "more than 50"),
+                                 ("pl12", "3,,4\ndevproc post: 5", "not a line the hook can read"),
+                                 ("pl13", "3 4\ndevproc post: 5", "not a line the hook can read"),
+                                 ("pl15", "3\n2. devproc post: 5", "not a line the hook can read"),
+                                 ("pl14", "1234567890-1234567891", "not a range of item numbers")):
+            d = project(root, name)
+            first, _, rest = text.partition("\n")
+            q = "devproc post: %s sha256=%s" % (first, sha_) + ("\n%s sha256=%s" % (rest, "cd" * 32) if rest else "")
+            rc, out = run(script, ["--hook"], d, post_ev(d, q))
+            check("71 post line %r -> no pass, said" % text.replace("\n", " + ")[:40], rc == 0
+                  and mandate(d, "POSTPASS") is None and want in out, out)
+        d = project(root, "pl16")
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 1-50 sha256=" + sha_))
+        p = mandate(d, "POSTPASS") or {}
+        check("71 the widest range, 1-50 (50 items, the most a question may name) -> one post each", rc == 0
+              and [e.get("id") for e in p.get("posts", [])] == [str(n) for n in range(1, 51)], out)
 
         # D-03: shipped is read from origin itself (git ls-remote), so each project pushes to its bare origin
         main_ = ("push", "-q", "origin", "HEAD:refs/heads/main")
@@ -2313,6 +2373,12 @@ def cases(script):
         rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 32 file=run/close.md"))
         check("51 run/ itself a link to a folder outside the task -> no pass", rc == 0
               and mandate(d, "POSTPASS") is None and "is not a file in the task's run/ folder" in out, out)
+        d = project(root, "pl4")  # item 71
+        r_dir = run_dir(d, ("close-1/close.md", "Close note.\n"))
+        rc, out = run(script, ["--hook"], d, post_ev(d, "devproc post: 3,4 file=run/close-1/close.md"))
+        p, f_sha = mandate(d, "POSTPASS") or {}, sha_of(os.path.join(r_dir, "close-1", "close.md"))
+        check("71 a list line with file=run/<path> -> each item gets that file's sha256", rc == 0
+              and [(e.get("id"), e.get("sha256")) for e in p.get("posts", [])] == [("3", f_sha), ("4", f_sha)], out)
 
         def in_hook(code, *args):
             """Run code with the hook's module loaded as u, 20 s at most (a hang is red, not a stuck run)."""
