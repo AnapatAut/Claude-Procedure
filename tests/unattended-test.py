@@ -212,7 +212,7 @@ MUTANTS = [
     ("post label not checked", "zip(posts, labels) if lab in POST_LABELS]", "zip(posts, labels) if lab]"),
     ("two Post questions accepted", "    if len(posts) != 1 or len(picked) != 1:", "    if not picked:"),
     ("another Post answer keeps the pass", "        gone = remove(root, POSTPASS)", "        gone = False"),
-    ("post pass without an open task", "    task = open_task(root)\n    lines = POST_LINE", '    task = "t"\n    lines = POST_LINE'),
+    ("post pass without an open task", "    task = open_task(root)\n    lines = [(item", '    task = "t"\n    lines = [(item'),
     ("post config not pinned", '"config": file_sha256(config)', '"config": None'),
     ("post pass never expires", '"expires": int(time.time()) + PASS_SECONDS,\n         "question": hashlib.sha256(question.encode()).hexdigest(), "closes": closes}',
      '"expires": int(time.time()) + 10 ** 6,\n         "question": hashlib.sha256(question.encode()).hexdigest(), "closes": closes}'),
@@ -2618,6 +2618,15 @@ def cases(script):
         check("43 devproc gate refuses the typographic apostrophe too", rc == 1 and "cannot read as" in out, out)
         project_dir_cases(script, root, check)
         stop_cases(script, root, check)
+        # M-20, A-054 (item 71): every planted defect still applies, checked in the plain run that verify runs, so a
+        # changed line an old defect quotes turns this red before a commit (only for the real script: a planted
+        # defect's own copy lacks its text on purpose)
+        if os.path.realpath(script) == os.path.realpath(SCRIPT):
+            with open(SCRIPT, encoding="utf-8") as fh:
+                src = fh.read()
+            counts = [(label, src.count(old)) for label, old, _ in MUTANTS]
+            stale = ["%s (found %d times)" % (label, n) for label, n in counts if n != 1]
+            check("M-20 every planted defect's text occurs exactly once in the script", not stale, "; ".join(stale))
     finally:
         shutil.rmtree(root)
     print("unattended-test: %d/%d passed" % (sum(results), len(results)))
